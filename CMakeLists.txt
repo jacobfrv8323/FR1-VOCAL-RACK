@@ -12,6 +12,24 @@ FetchContent_Declare(JUCE
     GIT_SHALLOW    TRUE)
 FetchContent_MakeAvailable(JUCE)
 
+# ---------------------------------------------------------------------------
+# Fondo del rack (assets/rack_bg.png) embebido como BinaryData.
+# Si el archivo no existe, el build sigue funcionando y el editor
+# dibuja el fondo procedural (franjas, madera y tornillos).
+# ---------------------------------------------------------------------------
+set(FR1_RACK_BG_PNG "${CMAKE_CURRENT_SOURCE_DIR}/assets/rack_bg.png")
+
+if(EXISTS "${FR1_RACK_BG_PNG}")
+    juce_add_binary_data(RackAssets
+        HEADER_NAME "RackAssets.h"
+        NAMESPACE   RackAssets
+        SOURCES     assets/rack_bg.png)
+    set(FR1_HAS_RACK_BG 1)
+else()
+    message(STATUS "FR1: assets/rack_bg.png no encontrado; se usa fondo procedural")
+    set(FR1_HAS_RACK_BG 0)
+endif()
+
 juce_add_plugin(FR1VocalRack
     COMPANY_NAME                "FR1 Audio"
     IS_SYNTH                    FALSE
@@ -41,6 +59,8 @@ target_compile_definitions(FR1VocalRack PUBLIC
     JUCE_DISPLAY_SPLASH_SCREEN=0
     JUCE_REPORT_APP_USAGE=0)
 
+target_compile_definitions(FR1VocalRack PRIVATE FR1_HAS_RACK_BG=${FR1_HAS_RACK_BG})
+
 target_link_libraries(FR1VocalRack PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_processors
@@ -49,3 +69,7 @@ target_link_libraries(FR1VocalRack PRIVATE
     juce::juce_gui_basics
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)
+
+if(FR1_HAS_RACK_BG)
+    target_link_libraries(FR1VocalRack PRIVATE RackAssets)
+endif()

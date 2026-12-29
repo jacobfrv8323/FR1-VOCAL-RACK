@@ -3,6 +3,10 @@
 #include <cmath>
 #include <functional>
 
+#if FR1_HAS_RACK_BG
+  #include "RackAssets.h"
+#endif
+
 namespace
 {
 constexpr int kEditorWidth    = 1100;
@@ -158,7 +162,8 @@ private:
 };
 
 //==============================================================================
-/** Medidores: VU (aguja con escala), LEDs de reducción de ganancia y barra de gate. */
+/** Medidores: VU (aguja con escala), LEDs de reducción de ganancia y barra de gate.
+    Son componentes interactivos/dinámicos: se dibujan siempre, también sobre rack_bg.png. */
 class MeterCell : public juce::Component, private juce::Timer
 {
 public:
@@ -167,6 +172,7 @@ public:
     MeterCell (Kind k, std::function<float()> valueSource, juce::String cap)
         : kind (k), source (std::move (valueSource)), caption (std::move (cap))
     {
+        setInterceptsMouseClicks (false, false);
         startTimerHz (30);
     }
 
@@ -236,7 +242,7 @@ private:
             }
         }
 
-        // Aguja
+        // Aguja móvil
         const float ang = angleFor (db);
         g.setColour (juce::Colours::black);
         g.drawLine (juce::Line<float> (pivot, pointAt (ang, R * 0.95f)), 1.8f);
@@ -363,7 +369,8 @@ CellSpec meterSpec (CellSpec::Kind k, const juce::String& cap, CellSpec::Getter 
 } // namespace
 
 //==============================================================================
-/** Una franja del rack: panel izquierdo (título + ON/OFF) y celdas a la derecha. */
+/** Una franja del rack. Si hay rack_bg.png, la franja no pinta fondo, borde ni sombra
+    (ya vienen en la imagen); solo dibuja título y subtítulo. */
 class FR1RackRow : public juce::Component
 {
 public:
@@ -374,11 +381,14 @@ public:
         int leftWidth = kLeftPanelWidth;
         int height = 110;
         const char* onParamId = nullptr;
+        bool transparent = false;   // true = fondo lo pone rack_bg.png
     };
 
     FR1RackRow (FR1VocalRackProcessor& proc, Style st, std::vector<CellSpec> specs)
         : processor (proc), style (std::move (st))
     {
+        setOpaque (false);
+
         if (style.onParamId != nullptr)
         {
             onToggle = std::make_unique<ToggleCell> (processor.apvts, style.onParamId, "ON/OFF");
@@ -393,11 +403,14 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        auto b = getLocalBounds().toFloat();   // no const: removeFromBottom modifica
-        g.fillAll (style.background);
+        if (! style.transparent)
+        {
+            auto b = getLocalBounds().toFloat();   // no const: removeFromBottom modifica
+            g.fillAll (style.background);
 
-        g.setColour (juce::Colours::black.withAlpha (0.55f));
-        g.fillRect (b.removeFromBottom (2.0f));
+            g.setColour (juce::Colours::black.withAlpha (0.55f));
+            g.fillRect (b.removeFromBottom (2.0f));
+        }
 
         const int x = style.onParamId != nullptr ? 74 : 14;
         const int w = style.leftWidth - x - 6;
@@ -594,6 +607,13 @@ FR1VocalRackEditor::FR1VocalRackEditor (FR1VocalRackProcessor& p)
     : juce::AudioProcessorEditor (&p), processor (p)
 {
     setLookAndFeel (&laf);
+
+    // Decodificación única del fondo: nunca en paint().
+#if FR1_HAS_RACK_BG
+    rackBg = juce::ImageCache::getFromMemory (RackAssets::rack_bg_png, RackAssets::rack_bg_pngSize);
+    rackBgValid = rackBg.isValid();
+#endif
+
     buildRack();
 
     int total = 0;
@@ -615,18 +635,21 @@ void FR1VocalRackEditor::buildRack()
     using P = fr1::P;
     using K = CellSpec::Kind;
 
-    auto makeStyle = [] (const char* title, const char* sub, juce::uint32 bg, juce::uint32 acc,
-                         juce::uint32 txt, int height, const char* onId, int leftW)
+    const bool transparent = rackBgValid;
+
+    auto makeStyle = [transparent] (const char* title, const char* sub, juce::uint32 bg, juce::uint32 acc,
+                                    juce::uint32 txt, int height, const char* onId, int leftW)
     {
         FR1RackRow::Style st;
-        st.title      = title;
-        st.subtitle   = sub;
-        st.background = juce::Colour (bg);
-        st.accent     = juce::Colour (acc);
-        st.text       = juce::Colour (txt);
-        st.height     = height;
-        st.onParamId  = onId;
-        st.leftWidth  = leftW;
+        st.title       = title;
+        st.subtitle    = sub;
+        st.background  = juce::Colour (bg);
+        st.accent      = juce::Colour (acc);
+        st.text        = juce::Colour (txt);
+        st.height      = height;
+        st.onParamId   = onId;
+        st.leftWidth   = leftW;
+        st.transparent = transparent;
         return st;
     };
 
@@ -707,7 +730,7 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::dmHarsh,  "HARSHNESS",  1.0f, blue),
            knobSpec (P::dmBright, "BRIGHTNESS", 1.0f, silver) });
 
-    // 8. TIME FX: 11 columnas de igual ancho (BPM + 4 delay + 1 tipo + 4 reverb + DUCK)
+    // 8. TIME FX: 11 columnas de igual ancho
     add (makeStyle ("TIME FX", "REVERB & DELAY", 0xff1f1f1f, 0xff62b0ff, 0xffeeeeee, 128,
                     fr1::pid (P::fxOn), kLeftPanelWidth),
          { toggleSpec (P::fxBpm, "BPM SYNC"),
@@ -724,6 +747,14 @@ void FR1VocalRackEditor::buildRack()
 
 void FR1VocalRackEditor::paint (juce::Graphics& g)
 {
+    if (rackBgValid)
+    {
+        // Fondo del rack escalado al tamaño fijo del editor (detrás de todo).
+        g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretched);
+        return;
+    }
+
+    // Fallback procedural (sin assets/rack_bg.png)
     g.fillAll (juce::Colour (0xff0c0c0c));
 
     const auto bounds = getLocalBounds().toFloat();

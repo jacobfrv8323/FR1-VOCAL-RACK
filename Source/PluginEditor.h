@@ -34,11 +34,16 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    /** true si assets/rack_bg.png está embebido y se decodificó correctamente. */
+    bool hasRackImage() const noexcept { return rackBgValid; }
+
 private:
     void buildRack();
 
     FR1VocalRackProcessor& processor;
     FR1RackLookAndFeel laf;                              // antes que las filas
+    juce::Image rackBg;                                  // decodificada una sola vez en el constructor
+    bool rackBgValid = false;
     std::vector<std::unique_ptr<FR1RackRow>> rows;       // se destruyen primero
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FR1VocalRackEditor)
