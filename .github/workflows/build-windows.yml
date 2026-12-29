@@ -1,1 +1,72 @@
+name: Build FR1-VOCAL-RACK (Windows VST3)
 
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache JUCE 8
+        id: cache-juce
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/juce-cache
+          key: juce-8-win-${{ hashFiles('CMakeLists.txt') }}
+
+      - name: Fetch JUCE 8 if missing in repo
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "libs/JUCE/CMakeLists.txt")) {
+            if (-not (Test-Path "${{ env.RUNNER_TEMP }}/juce-cache/JUCE/CMakeLists.txt")) {
+              git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git "${{ env.RUNNER_TEMP }}/juce-cache/JUCE"
+            }
+            New-Item -ItemType Directory -Force -Path "libs" | Out-Null
+            Copy-Item -Recurse -Force "${{ env.RUNNER_TEMP }}/juce-cache/JUCE" "libs/JUCE"
+          }
+
+      - name: Setup MSVC environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DJUCE_COPY_PLUGIN_AFTER_BUILD=OFF
+
+      - name: Build Release VST3
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target FR1VocalRack_VST3 --parallel
+
+      - name: Package VST3 artifact
+        shell: pwsh
+        run: |
+          $vst3 = Get-ChildItem -Path "build" -Recurse -Directory -Filter "*.vst3" | Select-Object -First 1
+          if (-not $vst3) {
+            Write-Error "No se encontró ningún .vst3 compilado dentro de build/."
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path "artifact_out" | Out-Null
+          Copy-Item -Recurse -Force $vst3.FullName "artifact_out/"
+
+      - name: Upload VST3 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FR1-VOCAL-RACK-Windows-VST3
+          path: artifact_out/*.vst3
+          if-no-files-found: error
