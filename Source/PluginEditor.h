@@ -32,6 +32,7 @@ public:
     ~FR1VocalRackEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;   // overlay de depuración encima de los controles
     void resized() override;
 
     /** true si assets/rack_bg.png está embebido y se decodificó correctamente. */

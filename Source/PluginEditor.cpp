@@ -54,8 +54,8 @@ constexpr Band kRackBands[] =
 constexpr int kNumRackBands = static_cast<int> (sizeof (kRackBands) / sizeof (kRackBands[0]));
 
 //==============================================================================
-/** Knob o fader vertical. Con `minimal` (hay rack_bg.png) no dibuja su etiqueta,
-    que ya viene en la imagen; el control y su valor siguen activos. */
+/** Knob o fader vertical. Con `minimal` (hay rack_bg.png) no dibuja su etiqueta ni
+    su lectura numérica, que ya vienen en la imagen; el control sigue activo. */
 class KnobCell : public juce::Component
 {
 public:
@@ -66,7 +66,8 @@ public:
                   juce::Slider::NoTextBox),
           label ({}, caption)
     {
-        if (showValue)
+        // Lectura numérica (TRIM): solo sin imagen, para no pisar el texto del rack_bg.png.
+        if (showValue && ! minimal)
         {
             slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 14);
             slider.setTextBoxIsEditable (false);
@@ -127,7 +128,8 @@ private:
 };
 
 //==============================================================================
-/** Selector (HPF, RATIO, REV TYPE). Ocupa el ancho de su celda, sin invadir vecinos. */
+/** Selector (HPF, RATIO, REV TYPE). Ocupa el ancho de su celda, sin invadir vecinos.
+    Con `minimal` no dibuja su etiqueta; el valor seleccionado sigue visible. */
 class ComboCell : public juce::Component
 {
 public:
@@ -162,13 +164,19 @@ private:
 };
 
 //==============================================================================
-/** Botón PRESETS. Por ahora ofrece Init (restablece todos los parámetros). */
+/** Botón PRESETS. Por ahora ofrece Init (restablece todos los parámetros).
+    Con `minimal` se vuelve transparente y sin texto: el rotúlo "PRESETS" ya está en la imagen. */
 class PresetsCell : public juce::Component
 {
 public:
-    explicit PresetsCell (FR1VocalRackProcessor& p) : processor (p)
+    PresetsCell (FR1VocalRackProcessor& p, bool minimal) : processor (p)
     {
-        button.setButtonText ("PRESETS");
+        button.setButtonText (minimal ? juce::String() : juce::String ("PRESETS"));
+        if (minimal)
+        {
+            button.setColour (juce::TextButton::buttonColourId,   juce::Colours::transparentBlack);
+            button.setColour (juce::TextButton::buttonOnColourId, juce::Colours::transparentBlack);
+        }
         button.onClick = [this] { showMenu(); };
         addAndMakeVisible (button);
     }
@@ -516,7 +524,7 @@ private:
             case K::VFader:  c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, true, minimal); break;
             case K::Combo:   c = std::make_unique<ComboCell>  (apvts, s.paramId, s.caption, *s.items, minimal); break;
             case K::Toggle:  c = std::make_unique<ToggleCell> (apvts, s.paramId, s.caption, minimal);        break;
-            case K::Presets: c = std::make_unique<PresetsCell> (processor);                                 break;
+            case K::Presets: c = std::make_unique<PresetsCell> (processor, minimal);                        break;
             case K::VU:      c = std::make_unique<MeterCell> (MeterCell::Kind::VU,     sourceOf (s.getter), s.caption, minimal); break;
             case K::GrLeds:  c = std::make_unique<MeterCell> (MeterCell::Kind::GrLeds, sourceOf (s.getter), s.caption, minimal); break;
             case K::GrBar:   c = std::make_unique<MeterCell> (MeterCell::Kind::GrBar,  sourceOf (s.getter), s.caption, minimal); break;
@@ -877,13 +885,6 @@ void FR1VocalRackEditor::paint (juce::Graphics& g)
     {
         // Fondo escalado a la altura proporcional calculada en el constructor.
         g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
-
-        // Overlay de depuración (solo con rack_bg.png y si kShowLayoutDebug está activo).
-        if (kShowLayoutDebug)
-        {
-            int index = 0;
-            drawLayoutDebug (g, *this, juce::Point<int> (0, 0), getLocalBounds(), 0, index);
-        }
         return;
     }
 
@@ -918,6 +919,16 @@ void FR1VocalRackEditor::paint (juce::Graphics& g)
             const float y = 24.0f + (float) k * (bounds.getHeight() - 48.0f) / 5.0f;
             g.fillEllipse (screwX - 3.0f, y - 3.0f, 6.0f, 6.0f);
         }
+    }
+}
+
+void FR1VocalRackEditor::paintOverChildren (juce::Graphics& g)
+{
+    // Overlay de depuración: se pinta después de los hijos, así no queda tapado por knobs ni combos.
+    if (rackBgValid && kShowLayoutDebug)
+    {
+        int index = 0;
+        drawLayoutDebug (g, *this, juce::Point<int> (0, 0), getLocalBounds(), 0, index);
     }
 }
 
