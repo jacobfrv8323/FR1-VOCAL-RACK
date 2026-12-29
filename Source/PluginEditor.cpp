@@ -750,7 +750,7 @@ void FR1VocalRackEditor::paint (juce::Graphics& g)
     if (rackBgValid)
     {
         // Fondo del rack escalado al tamaño fijo del editor (detrás de todo).
-        g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretched);
+        g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
         return;
     }
 
