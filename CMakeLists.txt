@@ -30,6 +30,8 @@ else()
     set(FR1_HAS_RACK_BG 0)
 endif()
 
+# VST3 (plugin para DAW) y Standalone (.exe independiente con audio/MIDI del sistema).
+# Genera los targets FR1VocalRack_VST3 y FR1VocalRack_Standalone.
 juce_add_plugin(FR1VocalRack
     COMPANY_NAME                "FR1 Audio"
     IS_SYNTH                    FALSE
@@ -40,7 +42,7 @@ juce_add_plugin(FR1VocalRack
     COPY_PLUGIN_AFTER_BUILD     TRUE
     PLUGIN_MANUFACTURER_CODE    Fr1A
     PLUGIN_CODE                 Fr1V
-    FORMATS                     VST3
+    FORMATS                     VST3 Standalone
     PRODUCT_NAME                "FR1-VOCAL RACK")
 
 juce_generate_juce_header(FR1VocalRack)
@@ -63,6 +65,7 @@ target_compile_definitions(FR1VocalRack PRIVATE FR1_HAS_RACK_BG=${FR1_HAS_RACK_B
 
 target_link_libraries(FR1VocalRack PRIVATE
     juce::juce_audio_basics
+    juce::juce_audio_devices
     juce::juce_audio_processors
     juce::juce_audio_utils
     juce::juce_dsp
