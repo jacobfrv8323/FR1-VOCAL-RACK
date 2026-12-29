@@ -1,0 +1,7 @@
+build/
+*.user
+.vs/
+.vscode/
+cmake-build-*/
+_deps/
+*.vst3
