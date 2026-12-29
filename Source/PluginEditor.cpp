@@ -12,6 +12,17 @@ constexpr int kLeftPanelWidth = 150;
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
+// Fuentes: JUCE 8 depreca juce::Font(float) y juce::Font::bold; se usa juce::FontOptions.
+inline juce::Font makeFont (float height)
+{
+    return juce::Font (juce::FontOptions (height));
+}
+
+inline juce::Font makeBoldFont (float height)
+{
+    return juce::Font (juce::FontOptions (height).withStyle ("Bold"));
+}
+
 //==============================================================================
 /** Knob o fader vertical con etiqueta. */
 class KnobCell : public juce::Component
@@ -30,7 +41,7 @@ public:
         addAndMakeVisible (slider);
         addAndMakeVisible (label);
         label.setJustificationType (juce::Justification::centred);
-        label.setFont (juce::Font (10.5f));
+        label.setFont (makeFont (10.5f));
         label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
     }
 
@@ -82,7 +93,7 @@ public:
         addAndMakeVisible (combo);
         addAndMakeVisible (label);
         label.setJustificationType (juce::Justification::centred);
-        label.setFont (juce::Font (10.5f));
+        label.setFont (makeFont (10.5f));
         label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
     }
 
@@ -164,7 +175,7 @@ public:
         }
 
         g.setColour (juce::Colours::white.withAlpha (0.85f));
-        g.setFont (juce::Font (10.5f));
+        g.setFont (makeFont (10.5f));
         g.drawFittedText (caption, getLocalBounds().removeFromBottom (16),
                           juce::Justification::centred, 1);
     }
@@ -187,7 +198,7 @@ private:
         g.setColour (juce::Colours::black);
         g.drawLine (juce::Line<float> (pivot, pivot + juce::Point<float> (std::sin (ang), -std::cos (ang)) * len), 1.8f);
 
-        g.setFont (juce::Font (10.0f));
+        g.setFont (makeFont (10.0f));
         g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.72f), juce::Justification::centred, false);
     }
 
@@ -328,7 +339,8 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        const auto b = getLocalBounds().toFloat();
+        // No const: removeFromBottom modifica el rectángulo.
+        auto b = getLocalBounds().toFloat();
         g.fillAll (style.background);
 
         g.setColour (juce::Colours::black.withAlpha (0.55f));
@@ -339,11 +351,11 @@ public:
         const int h = getHeight();
 
         g.setColour (style.text);
-        g.setFont (juce::Font (style.title.length() > 9 ? 17.0f : 22.0f, juce::Font::bold));
+        g.setFont (makeBoldFont (style.title.length() > 9 ? 17.0f : 22.0f));
         g.drawFittedText (style.title, juce::Rectangle<int> (x, 0, w, h / 2 + 4),
                           juce::Justification::bottomLeft, 1);
 
-        g.setFont (juce::Font (10.5f));
+        g.setFont (makeFont (10.5f));
         g.setColour (style.text.withAlpha (0.75f));
         g.drawFittedText (style.subtitle, juce::Rectangle<int> (x, h / 2 + 6, w, h / 2 - 8),
                           juce::Justification::topLeft, 2);
@@ -517,7 +529,7 @@ void FR1RackLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
     g.fillRoundedRectangle (led, 3.0f);
 
     g.setColour (juce::Colours::white.withAlpha (0.9f));
-    g.setFont (juce::Font (10.5f));
+    g.setFont (makeFont (10.5f));
     g.drawFittedText (button.getButtonText(),
                       area.withTrimmedTop (28.0f).toNearestInt(),
                       juce::Justification::centred, 2);
