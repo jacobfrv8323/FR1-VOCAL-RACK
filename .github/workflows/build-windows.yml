@@ -43,10 +43,15 @@ jobs:
         with:
           arch: x64
 
+      - name: Install Ninja
+        shell: pwsh
+        run: |
+          winget install --id Ninja-build.Ninja -e --silent --accept-package-agreements --accept-source-agreements
+
       - name: Configure CMake
         shell: pwsh
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DJUCE_COPY_PLUGIN_AFTER_BUILD=OFF
+          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DJUCE_COPY_PLUGIN_AFTER_BUILD=OFF
 
       - name: Build Release VST3
         shell: pwsh
