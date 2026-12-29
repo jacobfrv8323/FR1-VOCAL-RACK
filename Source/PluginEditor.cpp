@@ -27,6 +27,25 @@ inline juce::Font makeBoldFont (float height)
 }
 
 //==============================================================================
+/** Bandas verticales de cada módulo dentro de rack_bg.png, como fracción de la altura total.
+    Orden: cabecera, NF-73, DISCOMP, GATE, EQ-10, FA-76, DMHB, TIME FX.
+    Medidas sobre la referencia RACK_DEMO1 (1536x1024). Si rack_bg.png tiene otra
+    composición, solo hay que cambiar esta tabla. */
+struct Band { float y0, y1; };
+constexpr Band kRackBands[] =
+{
+    { 0.0078f, 0.0703f },   // cabecera: IN / BYPASS / PRESETS / TRIM
+    { 0.0742f, 0.1992f },   // NF-73
+    { 0.2031f, 0.3262f },   // DISCOMP
+    { 0.3281f, 0.4414f },   // GATE
+    { 0.4453f, 0.5527f },   // EQ-10
+    { 0.5547f, 0.6777f },   // FA-76
+    { 0.6816f, 0.7949f },   // DMHB
+    { 0.7988f, 0.9707f },   // TIME FX
+};
+constexpr int kNumRackBands = static_cast<int> (sizeof (kRackBands) / sizeof (kRackBands[0]));
+
+//==============================================================================
 /** Knob o fader vertical. Con `minimal` (hay rack_bg.png) no dibuja su etiqueta,
     que ya viene en la imagen; el control y su valor siguen activos. */
 class KnobCell : public juce::Component
@@ -41,10 +60,11 @@ public:
     {
         if (showValue)
         {
-            slider.setTextBoxStyle (juce::Slider::TextBoxBelow, true, 64, 14);
+            slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 64, 14);
+            slider.setTextBoxIsEditable (false);
             slider.textFromValueFunction = [suffix] (double v)
             {
-                if (std::abs (v) < 0.05) v = 0.0;   // evita "-0.0"
+                if (std::abs (v) < 0.05) v = 0.0;   // evita "-0.0" y decimales largos
                 return juce::String (v, 1) + suffix;
             };
             slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
@@ -680,7 +700,7 @@ void FR1VocalRackEditor::buildRack()
         st.text        = juce::Colour (txt);
         st.height      = height;
         st.onParamId   = onId;
-        st.leftWidth  = leftW;
+        st.leftWidth   = leftW;
         st.transparent = transparent;
         return st;
     };
@@ -822,8 +842,25 @@ void FR1VocalRackEditor::paint (juce::Graphics& g)
 
 void FR1VocalRackEditor::resized()
 {
-    auto area = getLocalBounds().reduced (kRackPadX, kRackPadY);
+    if (rackBgValid && rows.size() == (size_t) kNumRackBands)
+    {
+        // Cada franja ocupa su banda de rack_bg.png: la cabecera queda arriba y cada módulo
+        // en su propia franja, sin desplazamiento acumulado.
+        const auto  b = getLocalBounds();
+        const float H = (float) b.getHeight();
 
+        for (int i = 0; i < kNumRackBands; ++i)
+        {
+            const int top    = juce::roundToInt (kRackBands[i].y0 * H);
+            const int bottom = juce::roundToInt (kRackBands[i].y1 * H);
+            rows[(size_t) i]->setBounds (kRackPadX, top,
+                                         b.getWidth() - 2 * kRackPadX, bottom - top);
+        }
+        return;
+    }
+
+    // Sin imagen: apilado con alturas preferidas.
+    auto area = getLocalBounds().reduced (kRackPadX, kRackPadY);
     for (auto& r : rows)
         r->setBounds (area.removeFromTop (r->getPreferredHeight()));
 }
