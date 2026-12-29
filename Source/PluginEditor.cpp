@@ -59,11 +59,13 @@ constexpr int kNumRackBands = static_cast<int> (sizeof (kRackBands) / sizeof (kR
 //==============================================================================
 /** Posición absoluta de un control sobre rack_bg.png: x, y, w, h como fracción de
     getLocalBounds() del editor. El nombre debe coincidir con el caption del control.
-    Para ajustar un control, cambia solo sus cuatro valores. */
+    Si `centre` es true, el control es cuadrado (lado = min(w, h)) y se centra en la caja;
+    úsalo en knobs para que queden exactamente en el centro de su hueco. */
 struct NormRect
 {
     const char* name;
     float x, y, w, h;
+    bool centre = false;
 };
 
 // Cabecera: IN / BYPASS / PRESETS / TRIM
@@ -72,7 +74,7 @@ constexpr NormRect kHeaderControls[] =
     { "IN",      0.304f, 0.016f, 0.095f, 0.044f },
     { "BYPASS",  0.442f, 0.016f, 0.095f, 0.044f },
     { "PRESETS", 0.568f, 0.016f, 0.100f, 0.044f },
-    { "TRIM",    0.805f, 0.010f, 0.065f, 0.050f },
+    { "TRIM",    0.855f, 0.008f, 0.055f, 0.048f, true },
 };
 
 // NF-73 (ON/OFF es el interruptor del módulo, en el panel izquierdo)
@@ -81,10 +83,10 @@ constexpr NormRect kNf73Controls[] =
     { "ON/OFF",   0.035f, 0.102f, 0.056f, 0.062f },
     { "VU",       0.167f, 0.082f, 0.132f, 0.095f },
     { "MIC/LINE", 0.320f, 0.082f, 0.050f, 0.085f },
-    { "GAIN",     0.425f, 0.078f, 0.085f, 0.095f },
-    { "HF",       0.545f, 0.082f, 0.068f, 0.085f },
-    { "MF",       0.635f, 0.082f, 0.068f, 0.085f },
-    { "LF",       0.725f, 0.082f, 0.068f, 0.085f },
+    { "GAIN",     0.425f, 0.078f, 0.085f, 0.095f, true },
+    { "HF",       0.545f, 0.082f, 0.068f, 0.085f, true },
+    { "MF",       0.635f, 0.082f, 0.068f, 0.085f, true },
+    { "LF",       0.725f, 0.082f, 0.068f, 0.085f, true },
     { "HPF",      0.815f, 0.082f, 0.068f, 0.085f },
     { "PHASE",    0.905f, 0.076f, 0.040f, 0.035f },
     { "EQL",      0.905f, 0.125f, 0.040f, 0.035f },
@@ -570,7 +572,8 @@ private:
     }
 
     /** Coloca cada control de la tabla en coordenadas del editor (parentArea)
-        convertidas a coordenadas de esta fila. */
+        convertidas a coordenadas de esta fila. Con `centre`, el control es cuadrado y
+        queda centrado en su caja normalizada. */
     void layoutAbsolute (juce::Rectangle<int> parentArea)
     {
         const float W = (float) parentArea.getWidth();
@@ -582,11 +585,21 @@ private:
             const NormRect& p = style.placed[i];
             if (auto* comp = findControl (juce::String (p.name)))
             {
-                const juce::Rectangle<int> r (juce::roundToInt (p.x * W) - origin.x,
-                                              juce::roundToInt (p.y * H) - origin.y,
-                                              juce::roundToInt (p.w * W),
-                                              juce::roundToInt (p.h * H));
-                comp->setBounds (r);
+                float x = p.x * W, y = p.y * H, w = p.w * W, h = p.h * H;
+
+                if (p.centre)
+                {
+                    const float side = juce::jmin (w, h);
+                    x += (w - side) * 0.5f;
+                    y += (h - side) * 0.5f;
+                    w = side;
+                    h = side;
+                }
+
+                comp->setBounds (juce::roundToInt (x) - origin.x,
+                                 juce::roundToInt (y) - origin.y,
+                                 juce::roundToInt (w),
+                                 juce::roundToInt (h));
                 comp->setVisible (true);
             }
         }
