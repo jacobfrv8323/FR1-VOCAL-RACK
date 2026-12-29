@@ -34,6 +34,9 @@ inline juce::Font makeBoldFont (float height)
     return juce::Font (juce::FontOptions (height).withStyle ("Bold"));
 }
 
+template <typename T, size_t N>
+constexpr int countOf (const T (&)[N]) noexcept { return static_cast<int> (N); }
+
 //==============================================================================
 /** Bandas verticales de cada módulo dentro de rack_bg.png, como fracción de la altura total.
     Orden: cabecera, NF-73, DISCOMP, GATE, EQ-10, FA-76, DMHB, TIME FX.
@@ -52,6 +55,40 @@ constexpr Band kRackBands[] =
     { 0.7988f, 0.9707f },   // TIME FX
 };
 constexpr int kNumRackBands = static_cast<int> (sizeof (kRackBands) / sizeof (kRackBands[0]));
+
+//==============================================================================
+/** Posición absoluta de un control sobre rack_bg.png: x, y, w, h como fracción de
+    getLocalBounds() del editor. El nombre debe coincidir con el caption del control.
+    Para ajustar un control, cambia solo sus cuatro valores. */
+struct NormRect
+{
+    const char* name;
+    float x, y, w, h;
+};
+
+// Cabecera: IN / BYPASS / PRESETS / TRIM
+constexpr NormRect kHeaderControls[] =
+{
+    { "IN",      0.304f, 0.016f, 0.095f, 0.044f },
+    { "BYPASS",  0.442f, 0.016f, 0.095f, 0.044f },
+    { "PRESETS", 0.568f, 0.016f, 0.100f, 0.044f },
+    { "TRIM",    0.805f, 0.010f, 0.065f, 0.050f },
+};
+
+// NF-73 (ON/OFF es el interruptor del módulo, en el panel izquierdo)
+constexpr NormRect kNf73Controls[] =
+{
+    { "ON/OFF",   0.035f, 0.102f, 0.056f, 0.062f },
+    { "VU",       0.167f, 0.082f, 0.132f, 0.095f },
+    { "MIC/LINE", 0.320f, 0.082f, 0.050f, 0.085f },
+    { "GAIN",     0.425f, 0.078f, 0.085f, 0.095f },
+    { "HF",       0.545f, 0.082f, 0.068f, 0.085f },
+    { "MF",       0.635f, 0.082f, 0.068f, 0.085f },
+    { "LF",       0.725f, 0.082f, 0.068f, 0.085f },
+    { "HPF",      0.815f, 0.082f, 0.068f, 0.085f },
+    { "PHASE",    0.905f, 0.076f, 0.040f, 0.035f },
+    { "EQL",      0.905f, 0.125f, 0.040f, 0.035f },
+};
 
 //==============================================================================
 /** Knob o fader vertical. Con `minimal` (hay rack_bg.png) no dibuja su etiqueta ni
@@ -421,7 +458,8 @@ CellSpec meterSpec (CellSpec::Kind k, const juce::String& cap, CellSpec::Getter 
 
 //==============================================================================
 /** Una franja del rack. Con rack_bg.png (style.transparent) no dibuja fondo, sombra,
-    título ni subtítulo: solo los controles interactivos y las capas dinámicas. */
+    título ni subtítulo: solo los controles interactivos y las capas dinámicas.
+    Si `placed` está definido, sus controles se colocan con la tabla de posiciones absolutas. */
 class FR1RackRow : public juce::Component
 {
 public:
@@ -433,6 +471,8 @@ public:
         int height = 110;
         const char* onParamId = nullptr;
         bool transparent = false;   // true = rack_bg.png pone el fondo y los textos
+        const NormRect* placed = nullptr;   // tabla de posiciones absolutas (opcional)
+        int placedCount = 0;
     };
 
     FR1RackRow (FR1VocalRackProcessor& proc, Style st, std::vector<CellSpec> specs)
@@ -483,6 +523,14 @@ public:
 
     void resized() override
     {
+        // Posiciones absolutas (cabecera y NF-73) con imagen: x, y, w, h relativos al editor.
+        if (style.transparent && style.placed != nullptr)
+        {
+            if (auto* parent = getParentComponent())
+                layoutAbsolute (parent->getLocalBounds());
+            return;
+        }
+
         auto area = getLocalBounds().withTrimmedLeft (style.leftWidth);
 
         if (onToggle != nullptr)
@@ -507,6 +555,42 @@ private:
         std::unique_ptr<juce::Component> comp;
         float weight;
     };
+
+    /** Busca un control de esta fila por su componentID (= caption). */
+    juce::Component* findControl (const juce::String& name)
+    {
+        if (onToggle != nullptr && onToggle->getComponentID() == name)
+            return onToggle.get();
+
+        for (auto& c : cells)
+            if (c.comp->getComponentID() == name)
+                return c.comp.get();
+
+        return nullptr;
+    }
+
+    /** Coloca cada control de la tabla en coordenadas del editor (parentArea)
+        convertidas a coordenadas de esta fila. */
+    void layoutAbsolute (juce::Rectangle<int> parentArea)
+    {
+        const float W = (float) parentArea.getWidth();
+        const float H = (float) parentArea.getHeight();
+        const juce::Point<int> origin = getPosition();
+
+        for (int i = 0; i < style.placedCount; ++i)
+        {
+            const NormRect& p = style.placed[i];
+            if (auto* comp = findControl (juce::String (p.name)))
+            {
+                const juce::Rectangle<int> r (juce::roundToInt (p.x * W) - origin.x,
+                                              juce::roundToInt (p.y * H) - origin.y,
+                                              juce::roundToInt (p.w * W),
+                                              juce::roundToInt (p.h * H));
+                comp->setBounds (r);
+                comp->setVisible (true);
+            }
+        }
+    }
 
     void addCell (const CellSpec& s)
     {
@@ -736,25 +820,33 @@ void FR1VocalRackEditor::buildRack()
     const juce::Colour blue    (0xff2f7de1);
     const juce::Colour silver  (0xffd9d9d9);
 
-    // 1. Header
-    add (makeStyle ("FR1-VOCAL RACK", "", 0xffcfcdc5, 0xff333333, 0xff1e1e1e, 64, nullptr, 300),
-         { toggleSpec (P::in, "IN", 0.7f),
-           toggleSpec (P::bypass, "BYPASS", 0.8f),
-           presetsSpec (0.9f),
-           valueKnobSpec (P::trim, "TRIM", " dB", 1.0f, juce::Colour (0xff333333)) });
+    // 1. Header (posiciones absolutas con imagen)
+    {
+        auto st = makeStyle ("FR1-VOCAL RACK", "", 0xffcfcdc5, 0xff333333, 0xff1e1e1e, 64, nullptr, 300);
+        if (transparent) { st.placed = kHeaderControls; st.placedCount = countOf (kHeaderControls); }
+        add (std::move (st),
+             { toggleSpec (P::in, "IN", 0.7f),
+               toggleSpec (P::bypass, "BYPASS", 0.8f),
+               presetsSpec (0.9f),
+               valueKnobSpec (P::trim, "TRIM", " dB", 1.0f, juce::Colour (0xff333333)) });
+    }
 
-    // 2. PRE-AMP NF-73
-    add (makeStyle ("NF-73", "PRE-AMP", 0xff2e4a69, 0xff4a90e2, 0xfff0f0f0, 124,
-                    fr1::pid (P::preOn), kLeftPanelWidth),
-         { meterSpec (K::VU, "VU", &FR1VocalRackProcessor::getVuDb, 1.6f),
-           toggleSpec (P::preMic, "MIC/LINE", 1.0f),
-           knobSpec (P::preGain, "GAIN", 1.1f, red),
-           knobSpec (P::preHF, "HF"),
-           knobSpec (P::preMF, "MF"),
-           knobSpec (P::preLF, "LF"),
-           comboSpec (P::preHpf, "HPF", fr1::kHpfChoices, 1.0f),
-           toggleSpec (P::prePhase, "PHASE", 0.8f),
-           toggleSpec (P::preEql, "EQL", 0.8f) });
+    // 2. PRE-AMP NF-73 (posiciones absolutas con imagen)
+    {
+        auto st = makeStyle ("NF-73", "PRE-AMP", 0xff2e4a69, 0xff4a90e2, 0xfff0f0f0, 124,
+                             fr1::pid (P::preOn), kLeftPanelWidth);
+        if (transparent) { st.placed = kNf73Controls; st.placedCount = countOf (kNf73Controls); }
+        add (std::move (st),
+             { meterSpec (K::VU, "VU", &FR1VocalRackProcessor::getVuDb, 1.6f),
+               toggleSpec (P::preMic, "MIC/LINE", 1.0f),
+               knobSpec (P::preGain, "GAIN", 1.1f, red),
+               knobSpec (P::preHF, "HF"),
+               knobSpec (P::preMF, "MF"),
+               knobSpec (P::preLF, "LF"),
+               comboSpec (P::preHpf, "HPF", fr1::kHpfChoices, 1.0f),
+               toggleSpec (P::prePhase, "PHASE", 0.8f),
+               toggleSpec (P::preEql, "EQL", 0.8f) });
+    }
 
     // 3. COMP 1 DISCOMP
     add (makeStyle ("DISCOMP", "COMPRESSOR", 0xff1b1b1b, 0xffe6a23c, 0xffeeeeee, 120,
