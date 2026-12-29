@@ -27,13 +27,14 @@ inline juce::Font makeBoldFont (float height)
 }
 
 //==============================================================================
-/** Knob o fader vertical con etiqueta y, opcionalmente, valor numérico. */
+/** Knob o fader vertical. Con `minimal` (hay rack_bg.png) no dibuja su etiqueta,
+    que ya viene en la imagen; el control y su valor siguen activos. */
 class KnobCell : public juce::Component
 {
 public:
     KnobCell (APVTS& apvts, const char* paramId, const juce::String& caption,
-              juce::Colour accent, bool vertical, bool showValue = false,
-              const juce::String& suffix = {})
+              juce::Colour accent, bool vertical, bool minimal,
+              bool showValue = false, const juce::String& suffix = {})
         : slider (vertical ? juce::Slider::LinearVertical : juce::Slider::RotaryHorizontalVerticalDrag,
                   juce::Slider::NoTextBox),
           label ({}, caption)
@@ -41,8 +42,11 @@ public:
         if (showValue)
         {
             slider.setTextBoxStyle (juce::Slider::TextBoxBelow, true, 64, 14);
-            slider.setNumDecimalPlacesToDisplay (1);
-            slider.setTextValueSuffix (suffix);
+            slider.textFromValueFunction = [suffix] (double v)
+            {
+                if (std::abs (v) < 0.05) v = 0.0;   // evita "-0.0"
+                return juce::String (v, 1) + suffix;
+            };
             slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
             slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::black.withAlpha (0.4f));
             slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
@@ -53,16 +57,18 @@ public:
         attachment = std::make_unique<APVTS::SliderAttachment> (apvts, paramId, slider);
 
         addAndMakeVisible (slider);
-        addAndMakeVisible (label);
         label.setJustificationType (juce::Justification::centred);
         label.setFont (makeFont (10.5f));
         label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
+        label.setVisible (! minimal);
+        addAndMakeVisible (label);
     }
 
     void resized() override
     {
         auto a = getLocalBounds();
-        label.setBounds (a.removeFromBottom (16));
+        if (label.isVisible())
+            label.setBounds (a.removeFromBottom (16));
         slider.setBounds (a.reduced (2));
     }
 
@@ -73,13 +79,14 @@ private:
 };
 
 //==============================================================================
-/** Interruptor con LED (ON/OFF, IN, BYPASS, MIC/LINE, PHASE, EQL...). */
+/** Interruptor con LED. Con `minimal` solo queda el LED interactivo (sin marco ni texto). */
 class ToggleCell : public juce::Component
 {
 public:
-    ToggleCell (APVTS& apvts, const char* paramId, const juce::String& caption)
+    ToggleCell (APVTS& apvts, const char* paramId, const juce::String& caption, bool minimal)
     {
         button.setButtonText (caption);
+        button.getProperties().set ("minimal", minimal);
         attachment = std::make_unique<APVTS::ButtonAttachment> (apvts, paramId, button);
         addAndMakeVisible (button);
     }
@@ -92,12 +99,12 @@ private:
 };
 
 //==============================================================================
-/** Selector de opciones (HPF, RATIO, REV TYPE). Ocupa todo el ancho de la celda. */
+/** Selector (HPF, RATIO, REV TYPE). Ocupa el ancho de su celda, sin invadir vecinos. */
 class ComboCell : public juce::Component
 {
 public:
     ComboCell (APVTS& apvts, const char* paramId, const juce::String& caption,
-               const juce::StringArray& items)
+               const juce::StringArray& items, bool minimal)
         : label ({}, caption)
     {
         combo.addItemList (items, 1);
@@ -105,17 +112,19 @@ public:
         attachment = std::make_unique<APVTS::ComboBoxAttachment> (apvts, paramId, combo);
 
         addAndMakeVisible (combo);
-        addAndMakeVisible (label);
         label.setJustificationType (juce::Justification::centred);
         label.setFont (makeFont (10.5f));
         label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
+        label.setVisible (! minimal);
+        addAndMakeVisible (label);
     }
 
     void resized() override
     {
         auto a = getLocalBounds();
-        label.setBounds (a.removeFromBottom (16));
-        combo.setBounds (a.withSizeKeepingCentre (a.getWidth() - 4, 24));
+        if (label.isVisible())
+            label.setBounds (a.removeFromBottom (16));
+        combo.setBounds (a.withSizeKeepingCentre (a.getWidth() - 8, 24));
     }
 
 private:
@@ -162,15 +171,15 @@ private:
 };
 
 //==============================================================================
-/** Medidores: VU (aguja con escala), LEDs de reducción de ganancia y barra de gate.
-    Son componentes interactivos/dinámicos: se dibujan siempre, también sobre rack_bg.png. */
+/** Medidores dinámicos. Con `minimal` solo se dibuja la capa dinámica (aguja, LEDs, barra);
+    el recuadro, la escala y los textos estáticos vienen de rack_bg.png. */
 class MeterCell : public juce::Component, private juce::Timer
 {
 public:
     enum class Kind { VU, GrLeds, GrBar };
 
-    MeterCell (Kind k, std::function<float()> valueSource, juce::String cap)
-        : kind (k), source (std::move (valueSource)), caption (std::move (cap))
+    MeterCell (Kind k, std::function<float()> valueSource, juce::String cap, bool minimalMode)
+        : kind (k), source (std::move (valueSource)), caption (std::move (cap)), minimal (minimalMode)
     {
         setInterceptsMouseClicks (false, false);
         startTimerHz (30);
@@ -185,15 +194,18 @@ public:
 
         switch (kind)
         {
-            case Kind::VU:     paintVu (g, area, v);   break;
-            case Kind::GrLeds: paintLeds (g, area, v); break;
-            case Kind::GrBar:  paintBar (g, area, v);  break;
+            case Kind::VU:     paintVu (g, area, v, minimal);  break;
+            case Kind::GrLeds: paintLeds (g, area, v);         break;
+            case Kind::GrBar:  paintBar (g, area, v);          break;
         }
 
-        g.setColour (juce::Colours::white.withAlpha (0.85f));
-        g.setFont (makeFont (10.5f));
-        g.drawFittedText (caption, getLocalBounds().removeFromBottom (16),
-                          juce::Justification::centred, 1);
+        if (! minimal)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.setFont (makeFont (10.5f));
+            g.drawFittedText (caption, getLocalBounds().removeFromBottom (16),
+                              juce::Justification::centred, 1);
+        }
     }
 
 private:
@@ -206,13 +218,8 @@ private:
         return -0.55f + t * 1.1f;
     }
 
-    static void paintVu (juce::Graphics& g, juce::Rectangle<float> a, float db)
+    static void paintVu (juce::Graphics& g, juce::Rectangle<float> a, float db, bool minimalMode)
     {
-        g.setColour (juce::Colour (0xffeadcb5));
-        g.fillRoundedRectangle (a, 6.0f);
-        g.setColour (juce::Colours::black);
-        g.drawRoundedRectangle (a, 6.0f, 1.5f);
-
         const float R = a.getHeight() * 1.3f;
         const juce::Point<float> pivot (a.getCentreX(), a.getBottom() + a.getHeight() * 0.9f);
         auto pointAt = [&] (float ang, float rad)
@@ -220,35 +227,42 @@ private:
             return pivot + juce::Point<float> (std::sin (ang), -std::cos (ang)) * rad;
         };
 
-        // Marcas de escala VU (rojo = zona positiva)
-        struct Mark { float vu; bool major; };
-        static constexpr Mark marks[] = { { -20.0f, true }, { -10.0f, true }, { -7.0f, false },
-                                          { -5.0f, false }, { -3.0f, false }, { 0.0f, true },
-                                          { 3.0f, true } };
-        g.setFont (makeFont (8.5f));
-        for (const auto& m : marks)
+        if (! minimalMode)
         {
-            const float ang = angleFor (m.vu);
-            g.setColour (m.vu > 0.0f ? juce::Colour (0xffc0392b) : juce::Colours::black);
-            g.drawLine (juce::Line<float> (pointAt (ang, R * 0.84f),
-                                           pointAt (ang, R * (m.major ? 0.97f : 0.92f))),
-                        m.major ? 1.4f : 0.8f);
+            g.setColour (juce::Colour (0xffeadcb5));
+            g.fillRoundedRectangle (a, 6.0f);
+            g.setColour (juce::Colours::black);
+            g.drawRoundedRectangle (a, 6.0f, 1.5f);
 
-            if (m.major)
+            struct Mark { float vu; bool major; };
+            static constexpr Mark marks[] = { { -20.0f, true }, { -10.0f, true }, { -7.0f, false },
+                                              { -5.0f, false }, { -3.0f, false }, { 0.0f, true },
+                                              { 3.0f, true } };
+            g.setFont (makeFont (8.5f));
+            for (const auto& m : marks)
             {
-                const juce::String lbl = (m.vu > 0.0f ? "+" : "") + juce::String ((int) m.vu);
-                g.drawText (lbl, juce::Rectangle<float> (18.0f, 10.0f).withCentre (pointAt (ang, R * 0.68f)),
-                            juce::Justification::centred, false);
+                const float ang = angleFor (m.vu);
+                g.setColour (m.vu > 0.0f ? juce::Colour (0xffc0392b) : juce::Colours::black);
+                g.drawLine (juce::Line<float> (pointAt (ang, R * 0.84f),
+                                               pointAt (ang, R * (m.major ? 0.97f : 0.92f))),
+                            m.major ? 1.4f : 0.8f);
+
+                if (m.major)
+                {
+                    const juce::String lbl = (m.vu > 0.0f ? "+" : "") + juce::String ((int) m.vu);
+                    g.drawText (lbl, juce::Rectangle<float> (18.0f, 10.0f).withCentre (pointAt (ang, R * 0.68f)),
+                                juce::Justification::centred, false);
+                }
             }
+
+            g.setFont (makeFont (10.0f));
+            g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.80f), juce::Justification::centred, false);
         }
 
-        // Aguja móvil
+        // Aguja móvil (siempre visible)
         const float ang = angleFor (db);
         g.setColour (juce::Colours::black);
         g.drawLine (juce::Line<float> (pivot, pointAt (ang, R * 0.95f)), 1.8f);
-
-        g.setFont (makeFont (10.0f));
-        g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.80f), juce::Justification::centred, false);
     }
 
     static void paintLeds (juce::Graphics& g, juce::Rectangle<float> a, float gr)
@@ -285,6 +299,7 @@ private:
     Kind kind;
     std::function<float()> source;
     juce::String caption;
+    bool minimal;
 };
 
 //==============================================================================
@@ -369,8 +384,8 @@ CellSpec meterSpec (CellSpec::Kind k, const juce::String& cap, CellSpec::Getter 
 } // namespace
 
 //==============================================================================
-/** Una franja del rack. Si hay rack_bg.png, la franja no pinta fondo, borde ni sombra
-    (ya vienen en la imagen); solo dibuja título y subtítulo. */
+/** Una franja del rack. Con rack_bg.png (style.transparent) no dibuja fondo, sombra,
+    título ni subtítulo: solo los controles interactivos y las capas dinámicas. */
 class FR1RackRow : public juce::Component
 {
 public:
@@ -381,7 +396,7 @@ public:
         int leftWidth = kLeftPanelWidth;
         int height = 110;
         const char* onParamId = nullptr;
-        bool transparent = false;   // true = fondo lo pone rack_bg.png
+        bool transparent = false;   // true = rack_bg.png pone el fondo y los textos
     };
 
     FR1RackRow (FR1VocalRackProcessor& proc, Style st, std::vector<CellSpec> specs)
@@ -391,7 +406,8 @@ public:
 
         if (style.onParamId != nullptr)
         {
-            onToggle = std::make_unique<ToggleCell> (processor.apvts, style.onParamId, "ON/OFF");
+            onToggle = std::make_unique<ToggleCell> (processor.apvts, style.onParamId, "ON/OFF",
+                                                     style.transparent);
             addAndMakeVisible (*onToggle);
         }
 
@@ -403,14 +419,14 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (! style.transparent)
-        {
-            auto b = getLocalBounds().toFloat();   // no const: removeFromBottom modifica
-            g.fillAll (style.background);
+        if (style.transparent)
+            return;   // todo el fondo y los textos vienen de rack_bg.png
 
-            g.setColour (juce::Colours::black.withAlpha (0.55f));
-            g.fillRect (b.removeFromBottom (2.0f));
-        }
+        auto b = getLocalBounds().toFloat();   // no const: removeFromBottom modifica
+        g.fillAll (style.background);
+
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRect (b.removeFromBottom (2.0f));
 
         const int x = style.onParamId != nullptr ? 74 : 14;
         const int w = style.leftWidth - x - 6;
@@ -459,20 +475,21 @@ private:
         using K = CellSpec::Kind;
         const juce::Colour accent = s.colour.isTransparent() ? style.accent : s.colour;
         auto& apvts = processor.apvts;
+        const bool minimal = style.transparent;
 
         std::unique_ptr<juce::Component> c;
 
         switch (s.kind)
         {
             case K::Knob:    c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, false,
-                                                               s.showValue, s.suffix); break;
-            case K::VFader:  c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, true);  break;
-            case K::Combo:   c = std::make_unique<ComboCell>  (apvts, s.paramId, s.caption, *s.items);      break;
-            case K::Toggle:  c = std::make_unique<ToggleCell> (apvts, s.paramId, s.caption);                break;
+                                                               minimal, s.showValue, s.suffix); break;
+            case K::VFader:  c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, true, minimal); break;
+            case K::Combo:   c = std::make_unique<ComboCell>  (apvts, s.paramId, s.caption, *s.items, minimal); break;
+            case K::Toggle:  c = std::make_unique<ToggleCell> (apvts, s.paramId, s.caption, minimal);        break;
             case K::Presets: c = std::make_unique<PresetsCell> (processor);                                 break;
-            case K::VU:      c = std::make_unique<MeterCell> (MeterCell::Kind::VU,     sourceOf (s.getter), s.caption); break;
-            case K::GrLeds:  c = std::make_unique<MeterCell> (MeterCell::Kind::GrLeds, sourceOf (s.getter), s.caption); break;
-            case K::GrBar:   c = std::make_unique<MeterCell> (MeterCell::Kind::GrBar,  sourceOf (s.getter), s.caption); break;
+            case K::VU:      c = std::make_unique<MeterCell> (MeterCell::Kind::VU,     sourceOf (s.getter), s.caption, minimal); break;
+            case K::GrLeds:  c = std::make_unique<MeterCell> (MeterCell::Kind::GrLeds, sourceOf (s.getter), s.caption, minimal); break;
+            case K::GrBar:   c = std::make_unique<MeterCell> (MeterCell::Kind::GrBar,  sourceOf (s.getter), s.caption, minimal); break;
         }
 
         addAndMakeVisible (*c);
@@ -578,13 +595,18 @@ void FR1RackLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int 
 
 void FR1RackLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button, bool, bool)
 {
+    const bool minimal = (bool) button.getProperties().getWithDefault ("minimal", false);
     const auto area = button.getLocalBounds().toFloat();
     const auto led  = juce::Rectangle<float> (0.0f, 0.0f, 20.0f, 20.0f)
                           .withCentre ({ area.getCentreX(), area.getY() + 12.0f });
     const bool on = button.getToggleState();
 
-    g.setColour (juce::Colours::black);
-    g.fillRoundedRectangle (led.expanded (2.5f), 4.0f);
+    // Con rack_bg.png solo se dibuja el LED (interactivo): sin marco ni texto estático.
+    if (! minimal)
+    {
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (led.expanded (2.5f), 4.0f);
+    }
 
     if (on)
     {
@@ -595,11 +617,14 @@ void FR1RackLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton
     g.setColour (on ? juce::Colour (0xffffc857) : juce::Colour (0xff5b4a2c));
     g.fillRoundedRectangle (led, 3.0f);
 
-    g.setColour (juce::Colours::white.withAlpha (0.9f));
-    g.setFont (makeFont (10.5f));
-    g.drawFittedText (button.getButtonText(),
-                      area.withTrimmedTop (28.0f).toNearestInt(),
-                      juce::Justification::centred, 2);
+    if (! minimal)
+    {
+        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.setFont (makeFont (10.5f));
+        g.drawFittedText (button.getButtonText(),
+                          area.withTrimmedTop (28.0f).toNearestInt(),
+                          juce::Justification::centred, 2);
+    }
 }
 
 //==============================================================================
@@ -620,9 +645,16 @@ FR1VocalRackEditor::FR1VocalRackEditor (FR1VocalRackProcessor& p)
     for (const auto& r : rows)
         total += r->getPreferredHeight();
 
-    // Ventana de tamaño fijo: el rack no se reescala.
+    // Altura: si hay imagen, proporcional al ancho fijo para no deformar el fondo.
+    int height = total + 2 * kRackPadY;
+    if (rackBgValid && rackBg.getWidth() > 0)
+    {
+        const double ratio = (double) rackBg.getHeight() / (double) rackBg.getWidth();
+        height = juce::roundToInt ((double) kEditorWidth * ratio);
+    }
+
     setResizable (false, false);
-    setSize (kEditorWidth, total + 2 * kRackPadY);
+    setSize (kEditorWidth, height);
 }
 
 FR1VocalRackEditor::~FR1VocalRackEditor()
@@ -648,7 +680,7 @@ void FR1VocalRackEditor::buildRack()
         st.text        = juce::Colour (txt);
         st.height      = height;
         st.onParamId   = onId;
-        st.leftWidth   = leftW;
+        st.leftWidth  = leftW;
         st.transparent = transparent;
         return st;
     };
@@ -749,7 +781,7 @@ void FR1VocalRackEditor::paint (juce::Graphics& g)
 {
     if (rackBgValid)
     {
-        // Fondo del rack escalado al tamaño fijo del editor (detrás de todo).
+        // Fondo escalado a la altura proporcional calculada en el constructor.
         g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
         return;
     }
