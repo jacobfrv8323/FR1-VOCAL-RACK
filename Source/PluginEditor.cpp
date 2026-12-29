@@ -12,7 +12,6 @@ constexpr int kLeftPanelWidth = 150;
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
-// Fuentes: JUCE 8 depreca juce::Font(float) y juce::Font::bold; se usa juce::FontOptions.
 inline juce::Font makeFont (float height)
 {
     return juce::Font (juce::FontOptions (height));
@@ -24,16 +23,27 @@ inline juce::Font makeBoldFont (float height)
 }
 
 //==============================================================================
-/** Knob o fader vertical con etiqueta. */
+/** Knob o fader vertical con etiqueta y, opcionalmente, valor numérico. */
 class KnobCell : public juce::Component
 {
 public:
     KnobCell (APVTS& apvts, const char* paramId, const juce::String& caption,
-              juce::Colour accent, bool vertical)
+              juce::Colour accent, bool vertical, bool showValue = false,
+              const juce::String& suffix = {})
         : slider (vertical ? juce::Slider::LinearVertical : juce::Slider::RotaryHorizontalVerticalDrag,
                   juce::Slider::NoTextBox),
           label ({}, caption)
     {
+        if (showValue)
+        {
+            slider.setTextBoxStyle (juce::Slider::TextBoxBelow, true, 64, 14);
+            slider.setNumDecimalPlacesToDisplay (1);
+            slider.setTextValueSuffix (suffix);
+            slider.setColour (juce::Slider::textBoxTextColourId, juce::Colours::white);
+            slider.setColour (juce::Slider::textBoxBackgroundColourId, juce::Colours::black.withAlpha (0.4f));
+            slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        }
+
         slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
         slider.setColour (juce::Slider::thumbColourId, accent);
         attachment = std::make_unique<APVTS::SliderAttachment> (apvts, paramId, slider);
@@ -78,7 +88,7 @@ private:
 };
 
 //==============================================================================
-/** Selector de opciones (HPF, RATIO, REV TYPE). */
+/** Selector de opciones (HPF, RATIO, REV TYPE). Ocupa todo el ancho de la celda. */
 class ComboCell : public juce::Component
 {
 public:
@@ -101,7 +111,7 @@ public:
     {
         auto a = getLocalBounds();
         label.setBounds (a.removeFromBottom (16));
-        combo.setBounds (a.withSizeKeepingCentre (a.getWidth() - 6, 26));
+        combo.setBounds (a.withSizeKeepingCentre (a.getWidth() - 4, 24));
     }
 
 private:
@@ -148,7 +158,7 @@ private:
 };
 
 //==============================================================================
-/** Medidores: VU (aguja), LEDs de reducción de ganancia y barra de gate. */
+/** Medidores: VU (aguja con escala), LEDs de reducción de ganancia y barra de gate. */
 class MeterCell : public juce::Component, private juce::Timer
 {
 public:
@@ -183,6 +193,13 @@ public:
 private:
     void timerCallback() override { repaint(); }
 
+    // Mapeo dB VU -> ángulo de la aguja: -20 VU a la izquierda, +3 VU a la derecha.
+    static float angleFor (float vu)
+    {
+        const float t = juce::jlimit (0.0f, 1.0f, (vu + 20.0f) / 23.0f);
+        return -0.55f + t * 1.1f;
+    }
+
     static void paintVu (juce::Graphics& g, juce::Rectangle<float> a, float db)
     {
         g.setColour (juce::Colour (0xffeadcb5));
@@ -190,16 +207,42 @@ private:
         g.setColour (juce::Colours::black);
         g.drawRoundedRectangle (a, 6.0f, 1.5f);
 
-        const float t   = juce::jlimit (0.0f, 1.0f, (db + 20.0f) / 23.0f); // -20 … +3 VU
-        const float ang = -0.55f + t * 1.1f;
-        const juce::Point<float> pivot (a.getCentreX(), a.getBottom() + a.getHeight() * 0.6f);
-        const float len = a.getHeight() * 1.5f;
+        const float R = a.getHeight() * 1.3f;
+        const juce::Point<float> pivot (a.getCentreX(), a.getBottom() + a.getHeight() * 0.9f);
+        auto pointAt = [&] (float ang, float rad)
+        {
+            return pivot + juce::Point<float> (std::sin (ang), -std::cos (ang)) * rad;
+        };
 
+        // Marcas de escala VU (rojo = zona positiva)
+        struct Mark { float vu; bool major; };
+        static constexpr Mark marks[] = { { -20.0f, true }, { -10.0f, true }, { -7.0f, false },
+                                          { -5.0f, false }, { -3.0f, false }, { 0.0f, true },
+                                          { 3.0f, true } };
+        g.setFont (makeFont (8.5f));
+        for (const auto& m : marks)
+        {
+            const float ang = angleFor (m.vu);
+            g.setColour (m.vu > 0.0f ? juce::Colour (0xffc0392b) : juce::Colours::black);
+            g.drawLine (juce::Line<float> (pointAt (ang, R * 0.84f),
+                                           pointAt (ang, R * (m.major ? 0.97f : 0.92f))),
+                        m.major ? 1.4f : 0.8f);
+
+            if (m.major)
+            {
+                const juce::String lbl = (m.vu > 0.0f ? "+" : "") + juce::String ((int) m.vu);
+                g.drawText (lbl, juce::Rectangle<float> (18.0f, 10.0f).withCentre (pointAt (ang, R * 0.68f)),
+                            juce::Justification::centred, false);
+            }
+        }
+
+        // Aguja
+        const float ang = angleFor (db);
         g.setColour (juce::Colours::black);
-        g.drawLine (juce::Line<float> (pivot, pivot + juce::Point<float> (std::sin (ang), -std::cos (ang)) * len), 1.8f);
+        g.drawLine (juce::Line<float> (pivot, pointAt (ang, R * 0.95f)), 1.8f);
 
         g.setFont (makeFont (10.0f));
-        g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.72f), juce::Justification::centred, false);
+        g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.80f), juce::Justification::centred, false);
     }
 
     static void paintLeds (juce::Graphics& g, juce::Rectangle<float> a, float gr)
@@ -252,6 +295,8 @@ struct CellSpec
     juce::Colour colour;                        // transparente = color de la franja
     const juce::StringArray* items = nullptr;
     Getter getter = nullptr;
+    bool showValue = false;
+    juce::String suffix;
 };
 
 CellSpec makeParamCell (CellSpec::Kind k, fr1::P p, const juce::String& cap, float w,
@@ -269,6 +314,15 @@ CellSpec makeParamCell (CellSpec::Kind k, fr1::P p, const juce::String& cap, flo
 CellSpec knobSpec (fr1::P p, const juce::String& cap, float w = 1.0f, juce::Colour c = {})
 {
     return makeParamCell (CellSpec::Kind::Knob, p, cap, w, c);
+}
+
+CellSpec valueKnobSpec (fr1::P p, const juce::String& cap, const juce::String& suffix,
+                        float w = 1.0f, juce::Colour c = {})
+{
+    auto s = makeParamCell (CellSpec::Kind::Knob, p, cap, w, c);
+    s.showValue = true;
+    s.suffix = suffix;
+    return s;
 }
 
 CellSpec faderSpec (fr1::P p, const juce::String& cap)
@@ -339,8 +393,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        // No const: removeFromBottom modifica el rectángulo.
-        auto b = getLocalBounds().toFloat();
+        auto b = getLocalBounds().toFloat();   // no const: removeFromBottom modifica
         g.fillAll (style.background);
 
         g.setColour (juce::Colours::black.withAlpha (0.55f));
@@ -398,7 +451,8 @@ private:
 
         switch (s.kind)
         {
-            case K::Knob:    c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, false); break;
+            case K::Knob:    c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, false,
+                                                               s.showValue, s.suffix); break;
             case K::VFader:  c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, true);  break;
             case K::Combo:   c = std::make_unique<ComboCell>  (apvts, s.paramId, s.caption, *s.items);      break;
             case K::Toggle:  c = std::make_unique<ToggleCell> (apvts, s.paramId, s.caption);                break;
@@ -546,6 +600,8 @@ FR1VocalRackEditor::FR1VocalRackEditor (FR1VocalRackProcessor& p)
     for (const auto& r : rows)
         total += r->getPreferredHeight();
 
+    // Ventana de tamaño fijo: el rack no se reescala.
+    setResizable (false, false);
     setSize (kEditorWidth, total + 2 * kRackPadY);
 }
 
@@ -591,7 +647,7 @@ void FR1VocalRackEditor::buildRack()
          { toggleSpec (P::in, "IN", 0.7f),
            toggleSpec (P::bypass, "BYPASS", 0.8f),
            presetsSpec (0.9f),
-           knobSpec (P::trim, "TRIM", 1.0f, juce::Colour (0xff333333)) });
+           valueKnobSpec (P::trim, "TRIM", " dB", 1.0f, juce::Colour (0xff333333)) });
 
     // 2. PRE-AMP NF-73
     add (makeStyle ("NF-73", "PRE-AMP", 0xff2e4a69, 0xff4a90e2, 0xfff0f0f0, 124,
@@ -602,7 +658,7 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::preHF, "HF"),
            knobSpec (P::preMF, "MF"),
            knobSpec (P::preLF, "LF"),
-           comboSpec (P::preHpf, "HPF", fr1::kHpfChoices, 1.2f),
+           comboSpec (P::preHpf, "HPF", fr1::kHpfChoices, 1.0f),
            toggleSpec (P::prePhase, "PHASE", 0.8f),
            toggleSpec (P::preEql, "EQL", 0.8f) });
 
@@ -613,11 +669,11 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::c1Att, "ATTACK"),
            knobSpec (P::c1Rel, "RELEASE"),
            knobSpec (P::c1Out, "OUTPUT"),
-           comboSpec (P::c1Ratio, "RATIO", fr1::kRatioChoices, 1.1f),
+           comboSpec (P::c1Ratio, "RATIO", fr1::kRatioChoices, 1.0f),
            meterSpec (K::GrLeds, "GAIN REDUCTION", &FR1VocalRackProcessor::getComp1GrDb, 1.8f) });
 
-    // 4. GATE ZF7
-    add (makeStyle ("GATE", "ZF7 · NOISE GATE", 0xff3a5170, 0xff7fb3ff, 0xffffffff, 104,
+    // 4. GATE ZF7 (subtítulo en ASCII para evitar mojibake)
+    add (makeStyle ("GATE", "ZF7 - NOISE GATE", 0xff3a5170, 0xff7fb3ff, 0xffffffff, 104,
                     fr1::pid (P::gateOn), kLeftPanelWidth),
          { meterSpec (K::GrBar, "GATE GR", &FR1VocalRackProcessor::getGateGrDb, 0.8f),
            knobSpec (P::gateThr, "THRESHOLD"),
@@ -640,7 +696,7 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::c2Att, "ATTACK"),
            knobSpec (P::c2Rel, "RELEASE"),
            knobSpec (P::c2Out, "OUTPUT"),
-           comboSpec (P::c2Ratio, "RATIO", fr1::kRatioChoices, 1.1f),
+           comboSpec (P::c2Ratio, "RATIO", fr1::kRatioChoices, 1.0f),
            meterSpec (K::GrLeds, "GAIN REDUCTION", &FR1VocalRackProcessor::getComp2GrDb, 1.8f) });
 
     // 7. DMHB
@@ -651,15 +707,15 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::dmHarsh,  "HARSHNESS",  1.0f, blue),
            knobSpec (P::dmBright, "BRIGHTNESS", 1.0f, silver) });
 
-    // 8. TIME FX
+    // 8. TIME FX: 11 columnas de igual ancho (BPM + 4 delay + 1 tipo + 4 reverb + DUCK)
     add (makeStyle ("TIME FX", "REVERB & DELAY", 0xff1f1f1f, 0xff62b0ff, 0xffeeeeee, 128,
                     fr1::pid (P::fxOn), kLeftPanelWidth),
-         { toggleSpec (P::fxBpm, "BPM SYNC", 0.9f),
+         { toggleSpec (P::fxBpm, "BPM SYNC"),
            knobSpec (P::fxDelTime,  "DLY TIME"),
            knobSpec (P::fxDelFb,    "FEEDBACK"),
            knobSpec (P::fxDelMix,   "DLY MIX"),
            knobSpec (P::fxDelDuck,  "DLY DUCK"),
-           comboSpec (P::fxRevType, "REV TYPE", fr1::kRevChoices, 1.1f),
+           comboSpec (P::fxRevType, "REV TYPE", fr1::kRevChoices),
            knobSpec (P::fxRevDecay, "DECAY"),
            knobSpec (P::fxRevDamp,  "DAMP"),
            knobSpec (P::fxRevMix,   "REV MIX"),

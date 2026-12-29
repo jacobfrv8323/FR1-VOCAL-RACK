@@ -31,6 +31,9 @@ target_sources(FR1VocalRack PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
+# Fuentes en UTF-8 (evita mojibake en MSVC con caracteres no ASCII)
+target_compile_options(FR1VocalRack PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+
 target_compile_definitions(FR1VocalRack PUBLIC
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0

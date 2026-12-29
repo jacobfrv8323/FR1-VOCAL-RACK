@@ -75,10 +75,10 @@ inline juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout
     addB (P::bypass, "Bypass", false);
     addF (P::trim,   "Trim", -12.0f, 12.0f, 0.0f);
 
-    // PRE-AMP NF-73
+    // PRE-AMP NF-73 (ganancia 20..60 como en el panel)
     addB (P::preOn,    "Pre-Amp On", true);
     addB (P::preMic,   "Pre Mic (on=MIC, off=LINE)", true);
-    addF (P::preGain,  "Pre Gain", 0.0f, 60.0f, 20.0f);
+    addF (P::preGain,  "Pre Gain", 20.0f, 60.0f, 30.0f);
     addF (P::preHF,    "Pre HF", -15.0f, 15.0f, 0.0f);
     addF (P::preMF,    "Pre MF", -15.0f, 15.0f, 0.0f);
     addF (P::preLF,    "Pre LF", -15.0f, 15.0f, 0.0f);
