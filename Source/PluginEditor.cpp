@@ -1,0 +1,698 @@
+#include "PluginEditor.h"
+
+#include <cmath>
+#include <functional>
+
+namespace
+{
+constexpr int kEditorWidth    = 1100;
+constexpr int kRackPadX       = 30;
+constexpr int kRackPadY       = 14;
+constexpr int kLeftPanelWidth = 150;
+
+using APVTS = juce::AudioProcessorValueTreeState;
+
+//==============================================================================
+/** Knob o fader vertical con etiqueta. */
+class KnobCell : public juce::Component
+{
+public:
+    KnobCell (APVTS& apvts, const char* paramId, const juce::String& caption,
+              juce::Colour accent, bool vertical)
+        : slider (vertical ? juce::Slider::LinearVertical : juce::Slider::RotaryHorizontalVerticalDrag,
+                  juce::Slider::NoTextBox),
+          label ({}, caption)
+    {
+        slider.setColour (juce::Slider::rotarySliderFillColourId, accent);
+        slider.setColour (juce::Slider::thumbColourId, accent);
+        attachment = std::make_unique<APVTS::SliderAttachment> (apvts, paramId, slider);
+
+        addAndMakeVisible (slider);
+        addAndMakeVisible (label);
+        label.setJustificationType (juce::Justification::centred);
+        label.setFont (juce::Font (10.5f));
+        label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
+    }
+
+    void resized() override
+    {
+        auto a = getLocalBounds();
+        label.setBounds (a.removeFromBottom (16));
+        slider.setBounds (a.reduced (2));
+    }
+
+private:
+    juce::Slider slider;
+    juce::Label label;
+    std::unique_ptr<APVTS::SliderAttachment> attachment;
+};
+
+//==============================================================================
+/** Interruptor con LED (ON/OFF, IN, BYPASS, MIC/LINE, PHASE, EQL...). */
+class ToggleCell : public juce::Component
+{
+public:
+    ToggleCell (APVTS& apvts, const char* paramId, const juce::String& caption)
+    {
+        button.setButtonText (caption);
+        attachment = std::make_unique<APVTS::ButtonAttachment> (apvts, paramId, button);
+        addAndMakeVisible (button);
+    }
+
+    void resized() override { button.setBounds (getLocalBounds()); }
+
+private:
+    juce::ToggleButton button;
+    std::unique_ptr<APVTS::ButtonAttachment> attachment;
+};
+
+//==============================================================================
+/** Selector de opciones (HPF, RATIO, REV TYPE). */
+class ComboCell : public juce::Component
+{
+public:
+    ComboCell (APVTS& apvts, const char* paramId, const juce::String& caption,
+               const juce::StringArray& items)
+        : label ({}, caption)
+    {
+        combo.addItemList (items, 1);
+        combo.setJustificationType (juce::Justification::centred);
+        attachment = std::make_unique<APVTS::ComboBoxAttachment> (apvts, paramId, combo);
+
+        addAndMakeVisible (combo);
+        addAndMakeVisible (label);
+        label.setJustificationType (juce::Justification::centred);
+        label.setFont (juce::Font (10.5f));
+        label.setColour (juce::Label::textColourId, juce::Colours::white.withAlpha (0.9f));
+    }
+
+    void resized() override
+    {
+        auto a = getLocalBounds();
+        label.setBounds (a.removeFromBottom (16));
+        combo.setBounds (a.withSizeKeepingCentre (a.getWidth() - 6, 26));
+    }
+
+private:
+    juce::ComboBox combo;
+    juce::Label label;
+    std::unique_ptr<APVTS::ComboBoxAttachment> attachment;
+};
+
+//==============================================================================
+/** Botón PRESETS. Por ahora ofrece Init (restablece todos los parámetros). */
+class PresetsCell : public juce::Component
+{
+public:
+    explicit PresetsCell (FR1VocalRackProcessor& p) : processor (p)
+    {
+        button.setButtonText ("PRESETS");
+        button.onClick = [this] { showMenu(); };
+        addAndMakeVisible (button);
+    }
+
+    void resized() override
+    {
+        button.setBounds (getLocalBounds().withSizeKeepingCentre (getWidth() - 6, 30));
+    }
+
+private:
+    void showMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "Init (restablecer todo)");
+        m.addItem (2, "Factory presets: pendiente", false);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&button),
+                         [this] (int result) { if (result == 1) resetAll(); });
+    }
+
+    void resetAll()
+    {
+        for (auto* prm : processor.getParameters())
+            prm->setValueNotifyingHost (prm->getDefaultValue());
+    }
+
+    FR1VocalRackProcessor& processor;
+    juce::TextButton button;
+};
+
+//==============================================================================
+/** Medidores: VU (aguja), LEDs de reducción de ganancia y barra de gate. */
+class MeterCell : public juce::Component, private juce::Timer
+{
+public:
+    enum class Kind { VU, GrLeds, GrBar };
+
+    MeterCell (Kind k, std::function<float()> valueSource, juce::String cap)
+        : kind (k), source (std::move (valueSource)), caption (std::move (cap))
+    {
+        startTimerHz (30);
+    }
+
+    ~MeterCell() override { stopTimer(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().withTrimmedBottom (16.0f).reduced (3.0f, 4.0f);
+        const float v = source();
+
+        switch (kind)
+        {
+            case Kind::VU:     paintVu (g, area, v);   break;
+            case Kind::GrLeds: paintLeds (g, area, v); break;
+            case Kind::GrBar:  paintBar (g, area, v);  break;
+        }
+
+        g.setColour (juce::Colours::white.withAlpha (0.85f));
+        g.setFont (juce::Font (10.5f));
+        g.drawFittedText (caption, getLocalBounds().removeFromBottom (16),
+                          juce::Justification::centred, 1);
+    }
+
+private:
+    void timerCallback() override { repaint(); }
+
+    static void paintVu (juce::Graphics& g, juce::Rectangle<float> a, float db)
+    {
+        g.setColour (juce::Colour (0xffeadcb5));
+        g.fillRoundedRectangle (a, 6.0f);
+        g.setColour (juce::Colours::black);
+        g.drawRoundedRectangle (a, 6.0f, 1.5f);
+
+        const float t   = juce::jlimit (0.0f, 1.0f, (db + 20.0f) / 23.0f); // -20 … +3 VU
+        const float ang = -0.55f + t * 1.1f;
+        const juce::Point<float> pivot (a.getCentreX(), a.getBottom() + a.getHeight() * 0.6f);
+        const float len = a.getHeight() * 1.5f;
+
+        g.setColour (juce::Colours::black);
+        g.drawLine (juce::Line<float> (pivot, pivot + juce::Point<float> (std::sin (ang), -std::cos (ang)) * len), 1.8f);
+
+        g.setFont (juce::Font (10.0f));
+        g.drawText ("VU", a.withTrimmedTop (a.getHeight() * 0.72f), juce::Justification::centred, false);
+    }
+
+    static void paintLeds (juce::Graphics& g, juce::Rectangle<float> a, float gr)
+    {
+        const int lit = juce::jlimit (0, 10, juce::roundToInt (-gr / 2.0f));
+        const float slot = a.getWidth() / 10.0f;
+
+        for (int i = 0; i < 10; ++i)
+        {
+            const juce::Colour c = i < 5 ? juce::Colour (0xff45d483)
+                                 : (i < 8 ? juce::Colour (0xffffd34d) : juce::Colour (0xffff4d4d));
+            const juce::Rectangle<float> led (a.getX() + (float) i * slot + 2.0f,
+                                              a.getCentreY() - 6.0f, slot - 4.0f, 12.0f);
+            g.setColour (i < lit ? c : c.withAlpha (0.12f));
+            g.fillEllipse (led);
+        }
+    }
+
+    static void paintBar (juce::Graphics& g, juce::Rectangle<float> a, float gr)
+    {
+        const int lit = juce::jlimit (0, 10, juce::roundToInt (-gr / 36.0f * 10.0f));
+        const float seg = a.getHeight() / 10.0f;
+
+        for (int i = 0; i < 10; ++i)
+        {
+            const juce::Rectangle<float> r (a.getX() + 6.0f,
+                                            a.getBottom() - (float) (i + 1) * seg + 1.0f,
+                                            a.getWidth() - 12.0f, seg - 2.0f);
+            g.setColour (i < lit ? juce::Colour (0xff45d483) : juce::Colour (0xff1d2a22));
+            g.fillRect (r);
+        }
+    }
+
+    Kind kind;
+    std::function<float()> source;
+    juce::String caption;
+};
+
+//==============================================================================
+/** Describe una celda de una franja del rack. */
+struct CellSpec
+{
+    using Getter = float (FR1VocalRackProcessor::*)() const noexcept;
+    enum class Kind { Knob, VFader, Combo, Toggle, Presets, VU, GrLeds, GrBar };
+
+    Kind kind = Kind::Knob;
+    const char* paramId = nullptr;
+    juce::String caption;
+    float weight = 1.0f;
+    juce::Colour colour;                        // transparente = color de la franja
+    const juce::StringArray* items = nullptr;
+    Getter getter = nullptr;
+};
+
+CellSpec makeParamCell (CellSpec::Kind k, fr1::P p, const juce::String& cap, float w,
+                        juce::Colour c = {})
+{
+    CellSpec s;
+    s.kind = k;
+    s.paramId = fr1::pid (p);
+    s.caption = cap;
+    s.weight = w;
+    s.colour = c;
+    return s;
+}
+
+CellSpec knobSpec (fr1::P p, const juce::String& cap, float w = 1.0f, juce::Colour c = {})
+{
+    return makeParamCell (CellSpec::Kind::Knob, p, cap, w, c);
+}
+
+CellSpec faderSpec (fr1::P p, const juce::String& cap)
+{
+    return makeParamCell (CellSpec::Kind::VFader, p, cap, 1.0f);
+}
+
+CellSpec toggleSpec (fr1::P p, const juce::String& cap, float w = 1.0f)
+{
+    return makeParamCell (CellSpec::Kind::Toggle, p, cap, w);
+}
+
+CellSpec comboSpec (fr1::P p, const juce::String& cap, const juce::StringArray& items, float w = 1.0f)
+{
+    auto s = makeParamCell (CellSpec::Kind::Combo, p, cap, w);
+    s.items = &items;
+    return s;
+}
+
+CellSpec presetsSpec (float w = 1.0f)
+{
+    CellSpec s;
+    s.kind = CellSpec::Kind::Presets;
+    s.weight = w;
+    return s;
+}
+
+CellSpec meterSpec (CellSpec::Kind k, const juce::String& cap, CellSpec::Getter g, float w = 1.0f)
+{
+    CellSpec s;
+    s.kind = k;
+    s.caption = cap;
+    s.weight = w;
+    s.getter = g;
+    return s;
+}
+
+} // namespace
+
+//==============================================================================
+/** Una franja del rack: panel izquierdo (título + ON/OFF) y celdas a la derecha. */
+class FR1RackRow : public juce::Component
+{
+public:
+    struct Style
+    {
+        juce::String title, subtitle;
+        juce::Colour background, accent, text;
+        int leftWidth = kLeftPanelWidth;
+        int height = 110;
+        const char* onParamId = nullptr;
+    };
+
+    FR1RackRow (FR1VocalRackProcessor& proc, Style st, std::vector<CellSpec> specs)
+        : processor (proc), style (std::move (st))
+    {
+        if (style.onParamId != nullptr)
+        {
+            onToggle = std::make_unique<ToggleCell> (processor.apvts, style.onParamId, "ON/OFF");
+            addAndMakeVisible (*onToggle);
+        }
+
+        for (const auto& s : specs)
+            addCell (s);
+    }
+
+    int getPreferredHeight() const noexcept { return style.height; }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto b = getLocalBounds().toFloat();
+        g.fillAll (style.background);
+
+        g.setColour (juce::Colours::black.withAlpha (0.55f));
+        g.fillRect (b.removeFromBottom (2.0f));
+
+        const int x = style.onParamId != nullptr ? 74 : 14;
+        const int w = style.leftWidth - x - 6;
+        const int h = getHeight();
+
+        g.setColour (style.text);
+        g.setFont (juce::Font (style.title.length() > 9 ? 17.0f : 22.0f, juce::Font::bold));
+        g.drawFittedText (style.title, juce::Rectangle<int> (x, 0, w, h / 2 + 4),
+                          juce::Justification::bottomLeft, 1);
+
+        g.setFont (juce::Font (10.5f));
+        g.setColour (style.text.withAlpha (0.75f));
+        g.drawFittedText (style.subtitle, juce::Rectangle<int> (x, h / 2 + 6, w, h / 2 - 8),
+                          juce::Justification::topLeft, 2);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().withTrimmedLeft (style.leftWidth);
+
+        if (onToggle != nullptr)
+            onToggle->setBounds (8, (getHeight() - 50) / 2, 62, 50);
+
+        float total = 0.0f;
+        for (const auto& c : cells)
+            total += c.weight;
+
+        for (size_t i = 0; i < cells.size(); ++i)
+        {
+            const bool last = (i + 1 == cells.size());
+            const int w = last ? area.getWidth()
+                               : juce::roundToInt ((float) area.getWidth() * cells[i].weight / total);
+            cells[i].comp->setBounds (area.removeFromLeft (w).reduced (4, 6));
+        }
+    }
+
+private:
+    struct CellItem
+    {
+        std::unique_ptr<juce::Component> comp;
+        float weight;
+    };
+
+    void addCell (const CellSpec& s)
+    {
+        using K = CellSpec::Kind;
+        const juce::Colour accent = s.colour.isTransparent() ? style.accent : s.colour;
+        auto& apvts = processor.apvts;
+
+        std::unique_ptr<juce::Component> c;
+
+        switch (s.kind)
+        {
+            case K::Knob:    c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, false); break;
+            case K::VFader:  c = std::make_unique<KnobCell>   (apvts, s.paramId, s.caption, accent, true);  break;
+            case K::Combo:   c = std::make_unique<ComboCell>  (apvts, s.paramId, s.caption, *s.items);      break;
+            case K::Toggle:  c = std::make_unique<ToggleCell> (apvts, s.paramId, s.caption);                break;
+            case K::Presets: c = std::make_unique<PresetsCell> (processor);                                 break;
+            case K::VU:      c = std::make_unique<MeterCell> (MeterCell::Kind::VU,     sourceOf (s.getter), s.caption); break;
+            case K::GrLeds:  c = std::make_unique<MeterCell> (MeterCell::Kind::GrLeds, sourceOf (s.getter), s.caption); break;
+            case K::GrBar:   c = std::make_unique<MeterCell> (MeterCell::Kind::GrBar,  sourceOf (s.getter), s.caption); break;
+        }
+
+        addAndMakeVisible (*c);
+        cells.push_back ({ std::move (c), s.weight });
+    }
+
+    std::function<float()> sourceOf (CellSpec::Getter g)
+    {
+        FR1VocalRackProcessor& p = processor;
+        return [&p, g] { return (p.*g)(); };
+    }
+
+    FR1VocalRackProcessor& processor;
+    Style style;
+    std::unique_ptr<ToggleCell> onToggle;
+    std::vector<CellItem> cells;
+};
+
+//==============================================================================
+FR1RackLookAndFeel::FR1RackLookAndFeel()
+{
+    setColour (juce::TextButton::buttonColourId,    juce::Colour (0xff2b2b2b));
+    setColour (juce::TextButton::textColourOffId,   juce::Colour (0xffe0e0e0));
+    setColour (juce::ComboBox::backgroundColourId,  juce::Colour (0xff101010));
+    setColour (juce::ComboBox::textColourId,        juce::Colours::white);
+    setColour (juce::ComboBox::outlineColourId,     juce::Colour (0xff666666));
+    setColour (juce::ComboBox::arrowColourId,       juce::Colour (0xffcccccc));
+    setColour (juce::PopupMenu::backgroundColourId, juce::Colour (0xff1a1a1a));
+    setColour (juce::PopupMenu::textColourId,       juce::Colours::white);
+}
+
+void FR1RackLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h,
+                                           float pos, float startAngle, float endAngle,
+                                           juce::Slider& slider)
+{
+    const auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
+    const float d = juce::jmin (bounds.getWidth(), bounds.getHeight()) - 6.0f;
+    const float r = d * 0.5f;
+    const auto  c = bounds.getCentre();
+    const auto  accent = slider.findColour (juce::Slider::rotarySliderFillColourId);
+    const float ang = startAngle + pos * (endAngle - startAngle);
+
+    // Sombra
+    g.setColour (juce::Colours::black.withAlpha (0.55f));
+    g.fillEllipse (c.x - r - 1.0f, c.y - r + 2.5f, d + 2.0f, d + 2.0f);
+
+    // Cuerpo metálico
+    juce::ColourGradient grad (juce::Colour (0xffeeeeee), c.x - r, c.y - r,
+                               juce::Colour (0xff3c3c3c), c.x + r, c.y + r, true);
+    g.setGradientFill (grad);
+    g.fillEllipse (c.x - r, c.y - r, d, d);
+
+    // Escala y arco de valor
+    const float arcR = r + 3.0f;
+    juce::Path track, value;
+    track.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, startAngle, endAngle, true);
+    value.addCentredArc (c.x, c.y, arcR, arcR, 0.0f, startAngle, ang, true);
+
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.strokePath (track, juce::PathStrokeType (2.0f));
+    g.setColour (accent);
+    g.strokePath (value, juce::PathStrokeType (2.5f));
+
+    // Indicador
+    juce::Path needle;
+    needle.addRoundedRectangle (-1.2f, -r * 0.85f, 2.4f, r * 0.5f, 1.0f);
+    needle.applyTransform (juce::AffineTransform::rotation (ang).translated (c.x, c.y));
+    g.setColour (juce::Colours::white);
+    g.fillPath (needle);
+}
+
+void FR1RackLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h,
+                                           float pos, float minPos, float maxPos,
+                                           juce::Slider::SliderStyle style, juce::Slider& slider)
+{
+    if (style != juce::Slider::LinearVertical)
+    {
+        LookAndFeel_V4::drawLinearSlider (g, x, y, w, h, pos, minPos, maxPos, style, slider);
+        return;
+    }
+
+    const float cx = (float) x + (float) w * 0.5f;
+
+    // Ranura
+    g.setColour (juce::Colour (0xff050505));
+    g.fillRoundedRectangle (cx - 2.0f, (float) y, 4.0f, (float) h, 2.0f);
+
+    // Marcas de escala
+    g.setColour (juce::Colours::white.withAlpha (0.35f));
+    for (int k = 0; k <= 4; ++k)
+    {
+        const float ty = (float) y + (float) h * (float) k / 4.0f;
+        g.drawHorizontalLine ((int) ty, cx - (float) w * 0.3f, cx + (float) w * 0.3f);
+    }
+
+    // Capuchón
+    const juce::Rectangle<float> cap (cx - (float) w * 0.36f, pos - 7.0f, (float) w * 0.72f, 14.0f);
+    g.setColour (juce::Colour (0xffd8d8d8));
+    g.fillRoundedRectangle (cap, 2.5f);
+    g.setColour (slider.findColour (juce::Slider::thumbColourId));
+    g.fillRect (cap.withSizeKeepingCentre (cap.getWidth(), 2.0f));
+}
+
+void FR1RackLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button, bool, bool)
+{
+    const auto area = button.getLocalBounds().toFloat();
+    const auto led  = juce::Rectangle<float> (0.0f, 0.0f, 20.0f, 20.0f)
+                          .withCentre ({ area.getCentreX(), area.getY() + 12.0f });
+    const bool on = button.getToggleState();
+
+    g.setColour (juce::Colours::black);
+    g.fillRoundedRectangle (led.expanded (2.5f), 4.0f);
+
+    if (on)
+    {
+        g.setColour (juce::Colour (0xffffb020).withAlpha (0.25f));
+        g.fillEllipse (led.expanded (5.0f));
+    }
+
+    g.setColour (on ? juce::Colour (0xffffc857) : juce::Colour (0xff5b4a2c));
+    g.fillRoundedRectangle (led, 3.0f);
+
+    g.setColour (juce::Colours::white.withAlpha (0.9f));
+    g.setFont (juce::Font (10.5f));
+    g.drawFittedText (button.getButtonText(),
+                      area.withTrimmedTop (28.0f).toNearestInt(),
+                      juce::Justification::centred, 2);
+}
+
+//==============================================================================
+FR1VocalRackEditor::FR1VocalRackEditor (FR1VocalRackProcessor& p)
+    : juce::AudioProcessorEditor (&p), processor (p)
+{
+    setLookAndFeel (&laf);
+    buildRack();
+
+    int total = 0;
+    for (const auto& r : rows)
+        total += r->getPreferredHeight();
+
+    setSize (kEditorWidth, total + 2 * kRackPadY);
+}
+
+FR1VocalRackEditor::~FR1VocalRackEditor()
+{
+    setLookAndFeel (nullptr);
+}
+
+void FR1VocalRackEditor::buildRack()
+{
+    using P = fr1::P;
+    using K = CellSpec::Kind;
+
+    auto makeStyle = [] (const char* title, const char* sub, juce::uint32 bg, juce::uint32 acc,
+                         juce::uint32 txt, int height, const char* onId, int leftW)
+    {
+        FR1RackRow::Style st;
+        st.title      = title;
+        st.subtitle   = sub;
+        st.background = juce::Colour (bg);
+        st.accent     = juce::Colour (acc);
+        st.text       = juce::Colour (txt);
+        st.height     = height;
+        st.onParamId  = onId;
+        st.leftWidth  = leftW;
+        return st;
+    };
+
+    auto add = [this] (FR1RackRow::Style st, std::vector<CellSpec> cells)
+    {
+        rows.push_back (std::make_unique<FR1RackRow> (processor, std::move (st), std::move (cells)));
+        addAndMakeVisible (*rows.back());
+    };
+
+    const juce::Colour red     (0xffd0342c);
+    const juce::Colour magenta (0xffe056fd);
+    const juce::Colour teal    (0xff20b2aa);
+    const juce::Colour blue    (0xff2f7de1);
+    const juce::Colour silver  (0xffd9d9d9);
+
+    // 1. Header
+    add (makeStyle ("FR1-VOCAL RACK", "", 0xffcfcdc5, 0xff333333, 0xff1e1e1e, 64, nullptr, 300),
+         { toggleSpec (P::in, "IN", 0.7f),
+           toggleSpec (P::bypass, "BYPASS", 0.8f),
+           presetsSpec (0.9f),
+           knobSpec (P::trim, "TRIM", 1.0f, juce::Colour (0xff333333)) });
+
+    // 2. PRE-AMP NF-73
+    add (makeStyle ("NF-73", "PRE-AMP", 0xff2e4a69, 0xff4a90e2, 0xfff0f0f0, 124,
+                    fr1::pid (P::preOn), kLeftPanelWidth),
+         { meterSpec (K::VU, "VU", &FR1VocalRackProcessor::getVuDb, 1.6f),
+           toggleSpec (P::preMic, "MIC/LINE", 1.0f),
+           knobSpec (P::preGain, "GAIN", 1.1f, red),
+           knobSpec (P::preHF, "HF"),
+           knobSpec (P::preMF, "MF"),
+           knobSpec (P::preLF, "LF"),
+           comboSpec (P::preHpf, "HPF", fr1::kHpfChoices, 1.2f),
+           toggleSpec (P::prePhase, "PHASE", 0.8f),
+           toggleSpec (P::preEql, "EQL", 0.8f) });
+
+    // 3. COMP 1 DISCOMP
+    add (makeStyle ("DISCOMP", "COMPRESSOR", 0xff1b1b1b, 0xffe6a23c, 0xffeeeeee, 120,
+                    fr1::pid (P::c1On), kLeftPanelWidth),
+         { knobSpec (P::c1In, "INPUT"),
+           knobSpec (P::c1Att, "ATTACK"),
+           knobSpec (P::c1Rel, "RELEASE"),
+           knobSpec (P::c1Out, "OUTPUT"),
+           comboSpec (P::c1Ratio, "RATIO", fr1::kRatioChoices, 1.1f),
+           meterSpec (K::GrLeds, "GAIN REDUCTION", &FR1VocalRackProcessor::getComp1GrDb, 1.8f) });
+
+    // 4. GATE ZF7
+    add (makeStyle ("GATE", "ZF7 · NOISE GATE", 0xff3a5170, 0xff7fb3ff, 0xffffffff, 104,
+                    fr1::pid (P::gateOn), kLeftPanelWidth),
+         { meterSpec (K::GrBar, "GATE GR", &FR1VocalRackProcessor::getGateGrDb, 0.8f),
+           knobSpec (P::gateThr, "THRESHOLD"),
+           knobSpec (P::gateRange, "RANGE"),
+           knobSpec (P::gateAtt, "ATTACK"),
+           knobSpec (P::gateRel, "RELEASE") });
+
+    // 5. EQ-10
+    add (makeStyle ("EQ-10", "GRAPHIC EQUALIZER", 0xff1d1d1d, 0xff52c7a5, 0xffeeeeee, 120,
+                    fr1::pid (P::eqOn), kLeftPanelWidth),
+         { faderSpec (P::eqB0, "31"),  faderSpec (P::eqB1, "63"),  faderSpec (P::eqB2, "125"),
+           faderSpec (P::eqB3, "250"), faderSpec (P::eqB4, "500"), faderSpec (P::eqB5, "1K"),
+           faderSpec (P::eqB6, "2K"),  faderSpec (P::eqB7, "4K"),  faderSpec (P::eqB8, "8K"),
+           faderSpec (P::eqB9, "16K"), toggleSpec (P::eqIn, "IN", 0.7f) });
+
+    // 6. COMP 2 FA-76
+    add (makeStyle ("FA-76", "COMPRESSOR", 0xff1b1b1b, 0xffe6a23c, 0xffeeeeee, 120,
+                    fr1::pid (P::c2On), kLeftPanelWidth),
+         { knobSpec (P::c2In, "INPUT"),
+           knobSpec (P::c2Att, "ATTACK"),
+           knobSpec (P::c2Rel, "RELEASE"),
+           knobSpec (P::c2Out, "OUTPUT"),
+           comboSpec (P::c2Ratio, "RATIO", fr1::kRatioChoices, 1.1f),
+           meterSpec (K::GrLeds, "GAIN REDUCTION", &FR1VocalRackProcessor::getComp2GrDb, 1.8f) });
+
+    // 7. DMHB
+    add (makeStyle ("DMHB", "TONAL CORRECTOR", 0xff7b2d7f, 0xffe056fd, 0xffffffff, 88,
+                    fr1::pid (P::dmOn), kLeftPanelWidth),
+         { knobSpec (P::dmDeess,  "DE-ESS",     1.0f, magenta),
+           knobSpec (P::dmMuddy,  "MUDDY",      1.0f, teal),
+           knobSpec (P::dmHarsh,  "HARSHNESS",  1.0f, blue),
+           knobSpec (P::dmBright, "BRIGHTNESS", 1.0f, silver) });
+
+    // 8. TIME FX
+    add (makeStyle ("TIME FX", "REVERB & DELAY", 0xff1f1f1f, 0xff62b0ff, 0xffeeeeee, 128,
+                    fr1::pid (P::fxOn), kLeftPanelWidth),
+         { toggleSpec (P::fxBpm, "BPM SYNC", 0.9f),
+           knobSpec (P::fxDelTime,  "DLY TIME"),
+           knobSpec (P::fxDelFb,    "FEEDBACK"),
+           knobSpec (P::fxDelMix,   "DLY MIX"),
+           knobSpec (P::fxDelDuck,  "DLY DUCK"),
+           comboSpec (P::fxRevType, "REV TYPE", fr1::kRevChoices, 1.1f),
+           knobSpec (P::fxRevDecay, "DECAY"),
+           knobSpec (P::fxRevDamp,  "DAMP"),
+           knobSpec (P::fxRevMix,   "REV MIX"),
+           knobSpec (P::fxRevDuck,  "REV DUCK") });
+}
+
+void FR1VocalRackEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff0c0c0c));
+
+    const auto bounds = getLocalBounds().toFloat();
+    constexpr float woodW = 22.0f, metalW = 8.0f;
+
+    for (int side = 0; side < 2; ++side)
+    {
+        const bool left = (side == 0);
+        const float woodX  = left ? 0.0f : bounds.getWidth() - woodW;
+        const float metalX = left ? woodW : bounds.getWidth() - woodW - metalW;
+
+        // Madera
+        const juce::Rectangle<float> wood (woodX, 0.0f, woodW, bounds.getHeight());
+        juce::ColourGradient grad (juce::Colour (0xffc17a3c), wood.getX(), 0.0f,
+                                   juce::Colour (0xff5e3115), wood.getRight(), 0.0f, false);
+        g.setGradientFill (grad);
+        g.fillRect (wood);
+
+        // Chasis metálico
+        g.setColour (juce::Colour (0xff2b2b2b));
+        g.fillRect (metalX, 0.0f, metalW, bounds.getHeight());
+
+        // Tornillos
+        g.setColour (juce::Colour (0xff9a9a9a));
+        const float screwX = metalX + metalW * 0.5f;
+        for (int k = 0; k < 6; ++k)
+        {
+            const float y = 24.0f + (float) k * (bounds.getHeight() - 48.0f) / 5.0f;
+            g.fillEllipse (screwX - 3.0f, y - 3.0f, 6.0f, 6.0f);
+        }
+    }
+}
+
+void FR1VocalRackEditor::resized()
+{
+    auto area = getLocalBounds().reduced (kRackPadX, kRackPadY);
+
+    for (auto& r : rows)
+        r->setBounds (area.removeFromTop (r->getPreferredHeight()));
+}
