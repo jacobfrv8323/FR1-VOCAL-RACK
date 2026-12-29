@@ -7,12 +7,20 @@
   #include "RackAssets.h"
 #endif
 
+// Overlay de depuracion: contornos y coordenadas de cada control sobre rack_bg.png.
+// Cambia a 0 para desactivarlo (tambien se puede definir FR1_LAYOUT_DEBUG=0 al compilar).
+#ifndef FR1_LAYOUT_DEBUG
+  #define FR1_LAYOUT_DEBUG 1
+#endif
+
 namespace
 {
 constexpr int kEditorWidth    = 1100;
 constexpr int kRackPadX       = 30;
 constexpr int kRackPadY       = 14;
 constexpr int kLeftPanelWidth = 150;
+
+constexpr bool kShowLayoutDebug = (FR1_LAYOUT_DEBUG != 0);
 
 using APVTS = juce::AudioProcessorValueTreeState;
 
@@ -423,11 +431,13 @@ public:
         : processor (proc), style (std::move (st))
     {
         setOpaque (false);
+        setComponentID (style.title);   // nombre para el overlay de depuración
 
         if (style.onParamId != nullptr)
         {
             onToggle = std::make_unique<ToggleCell> (processor.apvts, style.onParamId, "ON/OFF",
                                                      style.transparent);
+            onToggle->setComponentID ("ON/OFF");
             addAndMakeVisible (*onToggle);
         }
 
@@ -512,6 +522,7 @@ private:
             case K::GrBar:   c = std::make_unique<MeterCell> (MeterCell::Kind::GrBar,  sourceOf (s.getter), s.caption, minimal); break;
         }
 
+        c->setComponentID (s.kind == K::Presets ? juce::String ("PRESETS") : s.caption);
         addAndMakeVisible (*c);
         cells.push_back ({ std::move (c), s.weight });
     }
@@ -797,12 +808,82 @@ void FR1VocalRackEditor::buildRack()
            knobSpec (P::fxRevDuck,  "REV DUCK") });
 }
 
+//==============================================================================
+namespace
+{
+/** Dibuja contornos y etiquetas (nombre, px y normalizadas) de cada componente visible.
+    Solo se usa en modo debug con rack_bg.png. No captura clics ni cambia estado. */
+void drawLayoutDebug (juce::Graphics& g, const juce::Component& parent, juce::Point<int> origin,
+                      juce::Rectangle<int> editorArea, int depth, int& index)
+{
+    static constexpr juce::uint32 palette[] = { 0xffff5555, 0xff55ff55, 0xff55aaff, 0xffffff55,
+                                                0xff55ffff, 0xffff55ff, 0xffffaa33, 0xffffffff };
+    constexpr int kPaletteSize = static_cast<int> (sizeof (palette) / sizeof (palette[0]));
+
+    const auto font = makeFont (9.0f);
+    const float lineH = font.getHeight();
+    const float W = (float) juce::jmax (1, editorArea.getWidth());
+    const float H = (float) juce::jmax (1, editorArea.getHeight());
+
+    for (int i = 0; i < parent.getNumChildComponents(); ++i)
+    {
+        const juce::Component* child = parent.getChildComponent (i);
+        if (child == nullptr || ! child->isVisible())
+            continue;
+
+        const juce::Rectangle<int> r = child->getBounds().translated (origin.x, origin.y);
+        const juce::Colour col (palette[index % kPaletteSize]);
+        ++index;
+
+        g.setColour (col);
+        g.drawRect (juce::Rectangle<float> (r.toFloat()), 1.0f);
+
+        if (depth <= 1)
+        {
+            const juce::String name = child->getComponentID().isNotEmpty() ? child->getComponentID()
+                                                                           : juce::String ("ctrl");
+            const juce::String line1 = name;
+            const juce::String line2 = juce::String::formatted ("px %d,%d %dx%d",
+                                                                r.getX(), r.getY(), r.getWidth(), r.getHeight());
+            const juce::String line3 = juce::String::formatted ("n %.3f,%.3f %.3f,%.3f",
+                                                                r.getX() / W, r.getY() / H,
+                                                                r.getWidth() / W, r.getHeight() / H);
+
+            const float boxW = juce::jmax (font.getStringWidthFloat (line1),
+                                           font.getStringWidthFloat (line2),
+                                           font.getStringWidthFloat (line3)) + 8.0f;
+            const juce::Rectangle<float> box ((float) r.getX() + 2.0f, (float) r.getY() + 2.0f,
+                                              boxW, lineH * 3.0f + 4.0f);
+
+            g.setColour (juce::Colours::black.withAlpha (0.65f));
+            g.fillRect (box);
+
+            g.setColour (col);
+            g.setFont (font);
+            g.drawText (line1, box.withTrimmedTop (2.0f).removeFromTop (lineH), juce::Justification::left, false);
+            g.drawText (line2, box.withTrimmedTop (2.0f + lineH).removeFromTop (lineH), juce::Justification::left, false);
+            g.drawText (line3, box.withTrimmedTop (2.0f + 2.0f * lineH).removeFromTop (lineH), juce::Justification::left, false);
+        }
+
+        if (depth < 2)
+            drawLayoutDebug (g, *child, r.getPosition(), editorArea, depth + 1, index);
+    }
+}
+} // namespace
+
 void FR1VocalRackEditor::paint (juce::Graphics& g)
 {
     if (rackBgValid)
     {
         // Fondo escalado a la altura proporcional calculada en el constructor.
         g.drawImage (rackBg, getLocalBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+
+        // Overlay de depuración (solo con rack_bg.png y si kShowLayoutDebug está activo).
+        if (kShowLayoutDebug)
+        {
+            int index = 0;
+            drawLayoutDebug (g, *this, juce::Point<int> (0, 0), getLocalBounds(), 0, index);
+        }
         return;
     }
 
