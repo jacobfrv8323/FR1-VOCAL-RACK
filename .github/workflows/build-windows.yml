@@ -1,14 +1,9 @@
-name: Build FR1-VOCAL-RACK (Windows VST3)
+name: Build FR1-VOCAL-RACK (Windows VST3 + Standalone)
 
 on:
   push:
     branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
-
-permissions:
-  contents: read
 
 jobs:
   build-windows:
@@ -17,61 +12,43 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - name: Cache JUCE 8
-        id: cache-juce
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/juce-cache
-          key: juce-8-win-${{ hashFiles('CMakeLists.txt') }}
+      - name: Configure CMake (Ninja + MSVC)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 
-      - name: Fetch JUCE 8 if missing in repo
+      - name: Build VST3 and Standalone targets
+        run: cmake --build build --config Release --target FR1VocalRack_VST3 FR1VocalRack_Standalone --parallel
+
+      - name: Package VST3 and Standalone artifacts
         shell: pwsh
         run: |
-          if (-not (Test-Path "libs/JUCE/CMakeLists.txt")) {
-            if (-not (Test-Path "${{ env.RUNNER_TEMP }}/juce-cache/JUCE/CMakeLists.txt")) {
-              git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git "${{ env.RUNNER_TEMP }}/juce-cache/JUCE"
-            }
-            New-Item -ItemType Directory -Force -Path "libs" | Out-Null
-            Copy-Item -Recurse -Force "${{ env.RUNNER_TEMP }}/juce-cache/JUCE" "libs/JUCE"
-          }
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path artifact_out | Out-Null
 
-      - name: Setup MSVC environment
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: x64
+          $vst3 = Get-ChildItem build -Recurse -Directory -Filter "*.vst3" |
+            Where-Object { $_.FullName -match 'VST3' } |
+            Select-Object -First 1
 
-      - name: Install Ninja
-        shell: pwsh
-        run: |
-          winget install --id Ninja-build.Ninja -e --silent --accept-package-agreements --accept-source-agreements
-
-      - name: Configure CMake
-        shell: pwsh
-        run: |
-          cmake -S . -B build -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DJUCE_COPY_PLUGIN_AFTER_BUILD=OFF
-
-      - name: Build Release VST3
-        shell: pwsh
-        run: |
-          cmake --build build --config Release --target FR1VocalRack_VST3 --parallel
-
-      - name: Package VST3 artifact
-        shell: pwsh
-        run: |
-          $vst3 = Get-ChildItem -Path "build" -Recurse -Directory -Filter "*.vst3" | Select-Object -First 1
           if (-not $vst3) {
-            Write-Error "No se encontró ningún .vst3 compilado dentro de build/."
-            exit 1
+            throw "No se encontró ningún paquete .vst3 en build/"
           }
-          New-Item -ItemType Directory -Force -Path "artifact_out" | Out-Null
           Copy-Item -Recurse -Force $vst3.FullName "artifact_out/"
 
-      - name: Upload VST3 artifact
+          $exe = Get-ChildItem build -Recurse -File -Filter "*.exe" |
+            Where-Object { $_.FullName -match 'Standalone' } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            throw "No se encontró ningún ejecutable .exe de Standalone en build/"
+          }
+          Copy-Item -Force $exe.FullName "artifact_out/"
+
+          Get-ChildItem artifact_out -Force
+
+      - name: Upload Windows VST3 + Standalone artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FR1-VOCAL-RACK-Windows-VST3
-          path: artifact_out/*.vst3
-          if-no-files-found: error
+          name: FR1-VOCAL-RACK-Windows
+          path: |
+            artifact_out/*.vst3
+            artifact_out/*.exe
